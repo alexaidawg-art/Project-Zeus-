@@ -1,6 +1,11 @@
 """Convenience exports and module entry point for the Zeus dashboard."""
 
-from zeus.dashboard_server import DashboardServer, default_index_path, main
+from zeus.dashboard_server import (
+    DashboardServer,
+    default_index_path,
+    default_overlay_path,
+    main,
+)
 from zeus.dashboard_service import (
     DashboardConflictError,
     DashboardError,
@@ -19,6 +24,7 @@ __all__ = [
     "DashboardValidationError",
     "create_demo_dashboard_service",
     "default_index_path",
+    "default_overlay_path",
     "main",
 ]
 

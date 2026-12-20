@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Iterable, Mapping
 from dataclasses import fields
 from datetime import datetime
@@ -12,7 +13,14 @@ from zeus.agent import Agent, create_merchant_agent, create_zeus_agent
 from zeus.approval_manager import ApprovalManager, ApprovalRecord
 from zeus.config import Config
 from zeus.event_log import Event, EventLog
-from zeus.llm_interface import LLMConfig
+from zeus.live_host import (
+    HostPersona,
+    HostTurn,
+    LiveShowEngine,
+    ViewerComment,
+)
+from zeus.llm_interface import LLMClient, LLMConfig
+from zeus.mock_provider import MockProvider
 from zeus.task import Task, TaskStatus
 from zeus.task_events import submit_task
 from zeus.task_executor import TaskExecutor
@@ -78,6 +86,12 @@ HISTORY_STATUSES: frozenset[TaskStatus] = frozenset(
 DEFAULT_ACTIVITY_LIMIT = 50
 MAX_ACTIVITY_LIMIT = 500
 REDACTED_VALUE = "[redacted]"
+DEFAULT_LIVE_GIF_PATHS: dict[str, str] = {
+    "idle": "idle.gif",
+    "talking": "talking.gif",
+    "thinking": "thinking.gif",
+}
+LIVE_ANIMATION_STATES = frozenset({"idle", "talking", "thinking"})
 
 
 class DashboardError(Exception):
@@ -189,6 +203,54 @@ def _serialize_event(event: Event) -> dict[str, Any]:
     }
 
 
+def _normalize_gif_paths(paths: dict[str, str] | None) -> dict[str, str]:
+    """Return configurable overlay GIF paths with safe defaults."""
+    normalized = dict(DEFAULT_LIVE_GIF_PATHS)
+    if paths is None:
+        return normalized
+    for key, value in paths.items():
+        if key not in DEFAULT_LIVE_GIF_PATHS:
+            raise DashboardValidationError(f"unknown GIF path key: {key}")
+        if not isinstance(value, str) or not value.strip():
+            raise DashboardValidationError(f"{key} GIF path must be a non-empty string")
+        normalized[key] = value.strip()
+    return normalized
+
+
+def _serialize_host_turn(turn: HostTurn | None) -> dict[str, Any] | None:
+    """Serialize a host turn for the live overlay without leaking secrets."""
+    if turn is None:
+        return None
+    comment = turn.comment
+    sanitized = turn.metadata.get("sanitized_comment", comment.text)
+    if not isinstance(sanitized, str):
+        sanitized = comment.text
+    gift_coins = comment.gift_coins
+    return {
+        "turn_id": turn.turn_id,
+        "display_name": comment.display_name,
+        "viewer_id": comment.viewer_id,
+        "question": sanitized,
+        "reply_text": turn.reply_text,
+        "gift_coins": gift_coins,
+        "gift_badge": gift_coins > 0,
+        "is_super_fan": comment.is_super_fan,
+        "animation_state": turn.animation_state,
+        "is_canned": turn.is_canned,
+        "timestamp": turn.timestamp,
+        "target_words": turn.target_words,
+    }
+
+
+def _slug_viewer_id(display_name: str) -> str:
+    """Build a stable viewer identifier from a display name."""
+    cleaned = "".join(
+        char.lower() if char.isalnum() else "-" for char in display_name.strip()
+    )
+    collapsed = "-".join(part for part in cleaned.split("-") if part)
+    return collapsed or "viewer"
+
+
 def _event_is_error(event: Event) -> bool:
     """Return whether an event should appear in error-only activity views."""
     if event.event_type in ERROR_EVENT_TYPES:
@@ -215,6 +277,8 @@ class DashboardService:
         tasks: Iterable[Task] | None = None,
         config: Config | None = None,
         llm_config: LLMConfig | None = None,
+        live_engine: LiveShowEngine | None = None,
+        live_gif_paths: dict[str, str] | None = None,
     ) -> None:
         if not isinstance(approval_manager, ApprovalManager):
             raise TypeError("approval_manager must be an ApprovalManager")
@@ -228,6 +292,10 @@ class DashboardService:
             raise TypeError("config must be a Config or None")
         if llm_config is not None and not isinstance(llm_config, LLMConfig):
             raise TypeError("llm_config must be an LLMConfig or None")
+        if live_engine is not None and not isinstance(live_engine, LiveShowEngine):
+            raise TypeError("live_engine must be a LiveShowEngine or None")
+        if live_gif_paths is not None and not isinstance(live_gif_paths, dict):
+            raise TypeError("live_gif_paths must be a dictionary or None")
 
         self.approval_manager = approval_manager
         self.task_queue = task_queue
@@ -235,6 +303,10 @@ class DashboardService:
         self.event_log = event_log if event_log is not None else EventLog()
         self.config = config if config is not None else Config()
         self.llm_config = llm_config
+        self.live_engine = live_engine
+        self.live_gif_paths = _normalize_gif_paths(live_gif_paths)
+        self._live_animation_state = "idle"
+        self._live_comment_seq = 0
         self._agents: dict[str, Agent] = {}
         self._tasks: dict[str, Task] = {}
 
@@ -558,6 +630,104 @@ class DashboardService:
             )
         return agent
 
+    def get_live_state(self) -> dict[str, Any]:
+        """Return the current live-host overlay state."""
+        if self.live_engine is None:
+            return {
+                "enabled": False,
+                "animation_state": "idle",
+                "turn": None,
+                "queue_length": 0,
+                "total_answered": 0,
+                "gif_paths": dict(self.live_gif_paths),
+            }
+        last_turn = self.live_engine.last_turn
+        animation = self._live_animation_state
+        if animation not in LIVE_ANIMATION_STATES:
+            animation = "idle"
+        return {
+            "enabled": True,
+            "animation_state": animation,
+            "turn": _serialize_host_turn(last_turn),
+            "queue_length": self.live_engine.queue_length(),
+            "total_answered": self.live_engine.total_answered(),
+            "gif_paths": dict(self.live_gif_paths),
+        }
+
+    def ingest_live_comment(
+        self,
+        display_name: str,
+        text: str,
+        gift_coins: int = 0,
+        is_super_fan: bool = False,
+    ) -> dict[str, Any]:
+        """Ingest a viewer comment through LiveShowEngine moderation and queueing."""
+        engine = self._require_live_engine()
+        name = _validate_text(display_name, "display_name")
+        if not isinstance(text, str) or not text.strip():
+            raise DashboardValidationError("text must be a non-empty string")
+        if isinstance(gift_coins, bool) or not isinstance(gift_coins, int):
+            raise DashboardValidationError("gift_coins must be an integer")
+        if gift_coins < 0:
+            raise DashboardValidationError("gift_coins must be non-negative")
+        if not isinstance(is_super_fan, bool):
+            raise DashboardValidationError("is_super_fan must be a boolean")
+
+        self._live_comment_seq += 1
+        comment = ViewerComment(
+            comment_id=f"live-c-{self._live_comment_seq:04d}",
+            viewer_id=_slug_viewer_id(name),
+            display_name=name,
+            text=text,
+            timestamp=time.time(),
+            gift_coins=gift_coins,
+            is_super_fan=is_super_fan,
+        )
+        try:
+            result = engine.ingest_comment(comment)
+        except (TypeError, ValueError) as exc:
+            raise DashboardValidationError(str(exc)) from exc
+
+        if result.moderation.action == "crisis_help" and result.turn is not None:
+            self._live_animation_state = "talking"
+        elif result.queued:
+            self._live_animation_state = "thinking"
+        payload = {
+            "queued": result.queued,
+            "moderation": {
+                "allowed": result.moderation.allowed,
+                "action": result.moderation.action,
+                "reason": result.moderation.reason,
+                "sanitized_text": result.moderation.sanitized_text,
+            },
+            "turn": _serialize_host_turn(result.turn),
+            "state": self.get_live_state(),
+        }
+        return payload
+
+    def advance_live_turn(self) -> dict[str, Any]:
+        """Advance one live-show turn and return the resulting overlay state."""
+        engine = self._require_live_engine()
+        turn = engine.next_turn()
+        if turn is None:
+            self._live_animation_state = "idle"
+            return {
+                "advanced": False,
+                "turn": None,
+                "state": self.get_live_state(),
+            }
+        self._live_animation_state = turn.animation_state
+        return {
+            "advanced": True,
+            "turn": _serialize_host_turn(turn),
+            "state": self.get_live_state(),
+        }
+
+    def _require_live_engine(self) -> LiveShowEngine:
+        if self.live_engine is None:
+            raise DashboardConflictError("live show engine is not configured")
+        return self.live_engine
+
 
 def _demo_echo_handler(task: Task) -> dict[str, Any]:
     """Return a deterministic demo result for successful sample tasks."""
@@ -585,6 +755,33 @@ def create_demo_dashboard_service() -> DashboardService:
 
     zeus = create_zeus_agent()
     merchant = create_merchant_agent()
+    live_provider = MockProvider(
+        "mock",
+        model_name="mock-offline",
+        responses=(
+            "Welcome in. Ask me anything about the show.",
+            "Glad you are here. Keep the questions coming.",
+            "I hear you. Let us keep this live and kind.",
+        ),
+    )
+    live_client = LLMClient(
+        LLMConfig(
+            provider_name="mock",
+            model_name="mock-offline",
+            max_prompt_chars=8_000,
+            max_response_chars=2_000,
+        ),
+        provider=live_provider,
+        event_log=event_log,
+    )
+    live_engine = LiveShowEngine(
+        live_client,
+        HostPersona(
+            name="Zeus",
+            system_prompt="Stay warm, brief, and safe.",
+        ),
+        event_log=event_log,
+    )
     service = DashboardService(
         approval_manager=approval_manager,
         task_queue=task_queue,
@@ -593,6 +790,7 @@ def create_demo_dashboard_service() -> DashboardService:
         agents=(zeus, merchant),
         config=Config(),
         llm_config=LLMConfig(provider_name="mock", model_name="mock-offline"),
+        live_engine=live_engine,
     )
 
     awaiting_dev = Task(

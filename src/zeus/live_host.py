@@ -631,6 +631,14 @@ class LiveShowEngine:
         """Return the most recent host turn, if any."""
         return self._last_turn
 
+    def queue_length(self) -> int:
+        """Return the number of comments currently waiting in the fairness queue."""
+        return len(self._queue)
+
+    def total_answered(self) -> int:
+        """Return how many host turns have been produced this session."""
+        return self._turn_index
+
     def session_answer_count(self, viewer_id: str) -> int:
         """Return how many times this session has answered ``viewer_id``."""
         return self._session_counts.get(viewer_id, 0)

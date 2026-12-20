@@ -80,6 +80,20 @@ python -m zeus.dashboard_server
 
 Then open `http://127.0.0.1:8765/` in a mobile or desktop browser. The server binds to localhost by default and serves `dashboard/index.html`.
 
+Live Host and Video Studio
+
+Part 1 added the OpenAI-compatible provider adapter and `LiveShowEngine`. Part 2 adds a GIF-swapping vertical video renderer and a browser overlay for OBS or TikTok LIVE Studio.
+
+Start the same local server:
+
+python -m zeus.dashboard_server
+
+Then open `http://127.0.0.1:8765/live` as a browser source. Add `?demo=1` for a local preview that does not need chat ingest. The overlay polls `/api/live/state`. Comments can be posted to `/api/live/comment`, and `/api/live/next` advances one moderated host turn.
+
+The demo server uses the offline `MockProvider`. For a real model, set `GITHUB_TOKEN` and use the GitHub Models preset, or run local Ollama at `http://127.0.0.1:11434/v1`. Credentials stay in environment variables.
+
+`VideoStudio` can render a 9:16 clip from a script with `MockTTSProvider` at $0. Optional local TTS uses `espeak-ng` or `piper`. `ffmpeg` is required only for the final MP4 encode. Rendered clips attach to Content Studio drafts as assets and never auto-publish.
+
 Content Studio
 
 Milestone 05 adds a controlled content workspace. Drafts stay separate from published snapshots, and publication requires explicit M02 approval plus an explicit publish step. Optional draft generation can use the offline M03 `MockProvider`.
