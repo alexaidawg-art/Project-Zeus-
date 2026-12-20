@@ -392,6 +392,7 @@ def test_zeus_source_contains_no_network_or_provider_sdk_imports() -> None:
         "dashboard_server.py": frozenset({"urllib"}),
         "dashboard.py": frozenset({"urllib"}),
         "openai_compatible_provider.py": frozenset({"urllib"}),
+        "chat_bridge.py": frozenset({"urllib"}),
         "video_studio.py": frozenset({"subprocess"}),
     }
     offenders: list[str] = []
@@ -415,8 +416,11 @@ def test_zeus_source_contains_no_network_or_provider_sdk_imports() -> None:
     assert "urllib.request" in provider_source
     live_host = (source_root / "live_host.py").read_text(encoding="utf-8")
     assert "urllib.request" not in live_host
+    chat_bridge = (source_root / "chat_bridge.py").read_text(encoding="utf-8")
+    assert "urllib.request" in chat_bridge
+    urllib_request_allowlist = {"openai_compatible_provider.py", "chat_bridge.py"}
     for path in sorted(source_root.glob("*.py")):
-        if path.name == "openai_compatible_provider.py":
+        if path.name in urllib_request_allowlist:
             continue
         assert "urllib.request" not in path.read_text(encoding="utf-8")
 

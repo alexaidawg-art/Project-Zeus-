@@ -87,6 +87,8 @@ def test_overlay_file_is_xss_safe_and_self_contained() -> None:
     assert "cdn." not in html.lower()
     assert "textContent" in html
     assert "/api/live/state" in html
+    assert "idle_gif" in html
+    assert "isSafeGifPath" in html
     assert "demo" in html
     assert "scanlines" in html.lower() or "Scanlines" in html
 

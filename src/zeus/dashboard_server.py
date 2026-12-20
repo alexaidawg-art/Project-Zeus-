@@ -10,6 +10,7 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 from zeus.dashboard_service import (
+    DashboardAuthError,
     DashboardConflictError,
     DashboardError,
     DashboardNotFoundError,
@@ -24,6 +25,17 @@ MAX_BODY_BYTES = 65_536
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 INDEX_CONTENT_TYPE = "text/html; charset=utf-8"
 JSON_CONTENT_TYPE = "application/json; charset=utf-8"
+ASSET_CONTENT_TYPES = {
+    ".gif": "image/gif",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".svg": "image/svg+xml",
+}
+SAFE_ASSET_NAME = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"
+)
 
 
 def default_index_path() -> Path:
@@ -34,6 +46,34 @@ def default_index_path() -> Path:
 def default_overlay_path() -> Path:
     """Return the repository dashboard/live_overlay.html path."""
     return Path(__file__).resolve().parents[2] / "dashboard" / "live_overlay.html"
+
+
+def default_assets_dir() -> Path:
+    """Return the repository dashboard/assets directory."""
+    return Path(__file__).resolve().parents[2] / "dashboard" / "assets"
+
+
+def resolve_asset_file(assets_dir: Path, filename: str) -> Path:
+    """Resolve a basename under assets_dir or raise FileNotFoundError."""
+    if not isinstance(filename, str) or not filename:
+        raise FileNotFoundError("asset not found")
+    if filename != Path(filename).name:
+        raise FileNotFoundError("asset not found")
+    if any(char not in SAFE_ASSET_NAME for char in filename):
+        raise FileNotFoundError("asset not found")
+    if filename in {".", ".."} or filename.startswith("."):
+        raise FileNotFoundError("asset not found")
+    candidate = (assets_dir / filename).resolve()
+    assets_root = assets_dir.resolve()
+    try:
+        candidate.relative_to(assets_root)
+    except ValueError as exc:
+        raise FileNotFoundError("asset not found") from exc
+    if not candidate.is_file():
+        raise FileNotFoundError("asset not found")
+    if candidate.suffix.lower() not in ASSET_CONTENT_TYPES:
+        raise FileNotFoundError("asset not found")
+    return candidate
 
 
 def _json_bytes(payload: dict[str, Any]) -> bytes:
@@ -50,6 +90,7 @@ class DashboardServer:
         port: int = DEFAULT_PORT,
         index_path: Path | str | None = None,
         overlay_path: Path | str | None = None,
+        assets_dir: Path | str | None = None,
     ) -> None:
         if not isinstance(service, DashboardService):
             raise TypeError("service must be a DashboardService")
@@ -68,10 +109,14 @@ class DashboardServer:
         resolved_overlay = (
             default_overlay_path() if overlay_path is None else Path(overlay_path)
         )
+        resolved_assets = (
+            default_assets_dir() if assets_dir is None else Path(assets_dir)
+        )
         self.service = service
         self.host = host
         self.index_path = resolved_index
         self.overlay_path = resolved_overlay
+        self.assets_dir = resolved_assets
         self._lock = threading.Lock()
         handler = _make_handler(self)
         self._httpd = ThreadingHTTPServer((host, port), handler)
@@ -121,6 +166,15 @@ class DashboardServer:
             )
         return self.overlay_path.read_bytes()
 
+    def read_asset(self, filename: str) -> tuple[bytes, str]:
+        """Load a host GIF or image from the dedicated assets directory."""
+        path = resolve_asset_file(self.assets_dir, filename)
+        suffix = path.suffix.lower()
+        content_type = ASSET_CONTENT_TYPES.get(suffix)
+        if content_type is None:
+            raise FileNotFoundError("asset not found")
+        return path.read_bytes(), content_type
+
 
 def _make_handler(dashboard: DashboardServer) -> type[BaseHTTPRequestHandler]:
     class DashboardRequestHandler(BaseHTTPRequestHandler):
@@ -166,6 +220,9 @@ def _make_handler(dashboard: DashboardServer) -> type[BaseHTTPRequestHandler]:
                 if method == "GET" and path in {"/live", "/live_overlay.html"}:
                     self._send_overlay()
                     return
+                if method == "GET" and path.startswith("/assets/"):
+                    self._send_asset(path[len("/assets/") :])
+                    return
                 if path.startswith("/api/"):
                     self._dispatch_api(method, path, query)
                     return
@@ -176,6 +233,8 @@ def _make_handler(dashboard: DashboardServer) -> type[BaseHTTPRequestHandler]:
                 self._send_error(400, str(exc))
             except DashboardNotFoundError as exc:
                 self._send_error(404, str(exc))
+            except DashboardAuthError as exc:
+                self._send_error(401, str(exc))
             except DashboardConflictError as exc:
                 self._send_error(409, str(exc))
             except DashboardError as exc:
@@ -264,6 +323,24 @@ def _make_handler(dashboard: DashboardServer) -> type[BaseHTTPRequestHandler]:
                 result = self._write(dashboard.service.advance_live_turn)
                 self._send_json(200, result)
                 return
+            if path == "/api/live/bridge/status":
+                self._require_method(method, "GET")
+                self._send_json(200, self._read(dashboard.service.get_bridge_status))
+                return
+            if path == "/api/live/bridge/tiktok":
+                self._require_method(method, "POST")
+                body = self._read_json_body()
+                token = self.headers.get("X-Zeus-Bridge-Token")
+                client_host = self.client_address[0] if self.client_address else "127.0.0.1"
+                result = self._write(
+                    lambda: dashboard.service.ingest_tiktok_bridge(
+                        body,
+                        token=token,
+                        client_host=str(client_host),
+                    )
+                )
+                self._send_json(200, result)
+                return
 
             task_id, action = _parse_task_path(path)
             if task_id is None:
@@ -348,6 +425,16 @@ def _make_handler(dashboard: DashboardServer) -> type[BaseHTTPRequestHandler]:
 
         def _send_overlay(self) -> None:
             self._send_html(dashboard.read_overlay_html())
+
+        def _send_asset(self, filename: str) -> None:
+            body, content_type = dashboard.read_asset(filename)
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(body)
 
         def _send_html(self, body: bytes) -> None:
             self.send_response(200)

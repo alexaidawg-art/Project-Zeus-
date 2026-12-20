@@ -7,6 +7,7 @@ from zeus.dashboard_server import (
     main,
 )
 from zeus.dashboard_service import (
+    DashboardAuthError,
     DashboardConflictError,
     DashboardError,
     DashboardNotFoundError,
@@ -16,6 +17,7 @@ from zeus.dashboard_service import (
 )
 
 __all__ = [
+    "DashboardAuthError",
     "DashboardConflictError",
     "DashboardError",
     "DashboardNotFoundError",
