@@ -3,7 +3,9 @@
 import heapq
 
 from zeus.agent import Agent
+from zeus.event_log import EventLog
 from zeus.task import Task, TaskStatus
+from zeus.task_events import TASK_REJECTED, record_task_event, require_event_log
 
 
 class TaskQueue:
@@ -14,7 +16,8 @@ class TaskQueue:
     Claimed tasks remain tracked so they cannot be executed twice.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, event_log: EventLog | None = None) -> None:
+        self.event_log = require_event_log(event_log)
         self._pending: list[tuple[int, int, str]] = []
         self._tasks: dict[str, Task] = {}
         self._agents: dict[str, Agent] = {}
@@ -35,9 +38,27 @@ class TaskQueue:
             raise ValueError("only approved tasks may be enqueued")
 
         if task.assigned_agent != agent.agent_id:
+            record_task_event(
+                self.event_log,
+                TASK_REJECTED,
+                task,
+                {
+                    "agent_id": agent.agent_id,
+                    "reason": "task assigned_agent does not match agent",
+                },
+            )
             raise ValueError("task assigned_agent does not match agent")
 
         if not agent.can_handle(task.task_type):
+            record_task_event(
+                self.event_log,
+                TASK_REJECTED,
+                task,
+                {
+                    "agent_id": agent.agent_id,
+                    "reason": "agent is not authorized for this task type",
+                },
+            )
             raise ValueError("agent is not authorized for this task type")
 
         self._sequence += 1
