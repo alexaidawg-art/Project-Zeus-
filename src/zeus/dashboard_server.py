@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import argparse
 import json
+import os
+import sys
 import threading
+from collections.abc import Sequence
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -144,9 +148,10 @@ class DashboardServer:
             self._serving = False
 
     def shutdown(self) -> None:
-        """Stop the HTTP server and release the listening socket."""
+        """Stop the HTTP server, live runner, and release the listening socket."""
         if self._closed:
             return
+        self.service.stop_live()
         if self._serving:
             self._httpd.shutdown()
         self._httpd.server_close()
@@ -341,6 +346,33 @@ def _make_handler(dashboard: DashboardServer) -> type[BaseHTTPRequestHandler]:
                 )
                 self._send_json(200, result)
                 return
+            if path == "/api/live/go-live":
+                self._require_method(method, "POST")
+                body = self._read_optional_json_body()
+                username = body.get("tiktok_username")
+                if username is not None and not isinstance(username, str):
+                    raise DashboardValidationError(
+                        "tiktok_username must be a string or omitted"
+                    )
+                result = self._write(
+                    lambda: dashboard.service.go_live(username),
+                )
+                self._send_json(200, result)
+                return
+            if path == "/api/live/stop":
+                self._require_method(method, "POST")
+                if self.headers.get("Content-Length") not in {None, "0"}:
+                    self._read_json_body()
+                result = self._write(dashboard.service.stop_live)
+                self._send_json(200, result)
+                return
+            if path == "/api/live/runner/status":
+                self._require_method(method, "GET")
+                self._send_json(
+                    200,
+                    self._read(dashboard.service.get_runner_status),
+                )
+                return
 
             task_id, action = _parse_task_path(path)
             if task_id is None:
@@ -458,6 +490,12 @@ def _make_handler(dashboard: DashboardServer) -> type[BaseHTTPRequestHandler]:
         def _send_error(self, status: int, message: str) -> None:
             self._send_json(status, {"error": message, "status": status})
 
+        def _read_optional_json_body(self) -> dict[str, Any]:
+            length_header = self.headers.get("Content-Length")
+            if length_header in {None, "0"}:
+                return {}
+            return self._read_json_body()
+
         def _read_json_body(self) -> dict[str, Any]:
             length_header = self.headers.get("Content-Length")
             if length_header is None:
@@ -538,20 +576,63 @@ def _parse_task_path(path: str) -> tuple[str | None, str | None]:
     return None, None
 
 
-def main(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> None:
+def parse_dashboard_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    """Parse dashboard CLI flags for host, port, and optional go-live."""
+    parser = argparse.ArgumentParser(
+        description="Run the local Zeus dashboard and optional automatic live show.",
+    )
+    parser.add_argument("--host", default=DEFAULT_HOST)
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    parser.add_argument("--go-live", dest="go_live", action="store_true")
+    parser.add_argument("--tiktok-user", dest="tiktok_user", default=None)
+    return parser.parse_args(list(argv) if argv is not None else None)
+
+
+def _env_tiktok_username() -> str | None:
+    value = os.environ.get("ZEUS_TIKTOK_USERNAME", "")
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def main(
+    host: str = DEFAULT_HOST,
+    port: int = DEFAULT_PORT,
+    argv: Sequence[str] | None = None,
+    *,
+    go_live: bool = False,
+    tiktok_user: str | None = None,
+) -> None:
     """Run the demo dashboard server until interrupted."""
+    resolved_host = host
+    resolved_port = port
+    resolved_go_live = go_live
+    resolved_user = tiktok_user if tiktok_user is not None else _env_tiktok_username()
+    if argv is not None:
+        args = parse_dashboard_args(argv)
+        resolved_host = args.host
+        resolved_port = args.port
+        resolved_go_live = bool(args.go_live)
+        if args.tiktok_user:
+            resolved_user = args.tiktok_user
     service = create_demo_dashboard_service()
-    server = DashboardServer(service, host=host, port=port)
+    if resolved_user:
+        service.configure_live_runner(tiktok_username=resolved_user)
+    server = DashboardServer(service, host=resolved_host, port=resolved_port)
     bound_host, bound_port = server.server_address
     print(f"Zeus dashboard: http://{bound_host}:{bound_port}/")
     print(f"Zeus live overlay: http://{bound_host}:{bound_port}/live")
+    if resolved_go_live:
+        service.go_live(resolved_user)
+        print("Zeus live show runner is active.")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nShutting down Zeus dashboard.")
     finally:
+        service.stop_live()
         server.shutdown()
 
 
 if __name__ == "__main__":
-    main()
+    main(argv=sys.argv[1:])
