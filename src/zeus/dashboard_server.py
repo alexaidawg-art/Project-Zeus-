@@ -31,6 +31,11 @@ def default_index_path() -> Path:
     return Path(__file__).resolve().parents[2] / "dashboard" / "index.html"
 
 
+def default_overlay_path() -> Path:
+    """Return the repository dashboard/live_overlay.html path."""
+    return Path(__file__).resolve().parents[2] / "dashboard" / "live_overlay.html"
+
+
 def _json_bytes(payload: dict[str, Any]) -> bytes:
     return json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
 
@@ -44,6 +49,7 @@ class DashboardServer:
         host: str = DEFAULT_HOST,
         port: int = DEFAULT_PORT,
         index_path: Path | str | None = None,
+        overlay_path: Path | str | None = None,
     ) -> None:
         if not isinstance(service, DashboardService):
             raise TypeError("service must be a DashboardService")
@@ -59,9 +65,13 @@ class DashboardServer:
         resolved_index = (
             default_index_path() if index_path is None else Path(index_path)
         )
+        resolved_overlay = (
+            default_overlay_path() if overlay_path is None else Path(overlay_path)
+        )
         self.service = service
         self.host = host
         self.index_path = resolved_index
+        self.overlay_path = resolved_overlay
         self._lock = threading.Lock()
         handler = _make_handler(self)
         self._httpd = ThreadingHTTPServer((host, port), handler)
@@ -102,6 +112,14 @@ class DashboardServer:
         if not self.index_path.is_file():
             raise FileNotFoundError(f"dashboard index not found: {self.index_path}")
         return self.index_path.read_bytes()
+
+    def read_overlay_html(self) -> bytes:
+        """Load the live overlay HTML document from disk."""
+        if not self.overlay_path.is_file():
+            raise FileNotFoundError(
+                f"dashboard live overlay not found: {self.overlay_path}"
+            )
+        return self.overlay_path.read_bytes()
 
 
 def _make_handler(dashboard: DashboardServer) -> type[BaseHTTPRequestHandler]:
@@ -144,6 +162,9 @@ def _make_handler(dashboard: DashboardServer) -> type[BaseHTTPRequestHandler]:
             try:
                 if method == "GET" and path in {"/", "/index.html"}:
                     self._send_index()
+                    return
+                if method == "GET" and path in {"/live", "/live_overlay.html"}:
+                    self._send_overlay()
                     return
                 if path.startswith("/api/"):
                     self._dispatch_api(method, path, query)
@@ -208,6 +229,40 @@ def _make_handler(dashboard: DashboardServer) -> type[BaseHTTPRequestHandler]:
             if path == "/api/config":
                 self._require_method(method, "GET")
                 self._send_json(200, self._read(dashboard.service.get_config))
+                return
+            if path == "/api/live/state":
+                self._require_method(method, "GET")
+                self._send_json(200, self._read(dashboard.service.get_live_state))
+                return
+            if path == "/api/live/comment":
+                self._require_method(method, "POST")
+                body = self._read_json_body()
+                display_name = body.get("display_name")
+                text = body.get("text")
+                gift_coins = body.get("gift_coins", 0)
+                is_super_fan = body.get("is_super_fan", False)
+                if not isinstance(display_name, str):
+                    raise DashboardValidationError(
+                        "display_name must be a non-empty string"
+                    )
+                if not isinstance(text, str):
+                    raise DashboardValidationError("text must be a non-empty string")
+                result = self._write(
+                    lambda: dashboard.service.ingest_live_comment(
+                        display_name,
+                        text,
+                        gift_coins,
+                        is_super_fan,
+                    )
+                )
+                self._send_json(200, result)
+                return
+            if path == "/api/live/next":
+                self._require_method(method, "POST")
+                if self.headers.get("Content-Length") not in {None, "0"}:
+                    self._read_json_body()
+                result = self._write(dashboard.service.advance_live_turn)
+                self._send_json(200, result)
                 return
 
             task_id, action = _parse_task_path(path)
@@ -289,7 +344,12 @@ def _make_handler(dashboard: DashboardServer) -> type[BaseHTTPRequestHandler]:
             self._send_error(405, "method not allowed")
 
         def _send_index(self) -> None:
-            body = dashboard.read_index_html()
+            self._send_html(dashboard.read_index_html())
+
+        def _send_overlay(self) -> None:
+            self._send_html(dashboard.read_overlay_html())
+
+        def _send_html(self, body: bytes) -> None:
             self.send_response(200)
             self.send_header("Content-Type", INDEX_CONTENT_TYPE)
             self.send_header("Content-Length", str(len(body)))
@@ -397,6 +457,7 @@ def main(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> None:
     server = DashboardServer(service, host=host, port=port)
     bound_host, bound_port = server.server_address
     print(f"Zeus dashboard: http://{bound_host}:{bound_port}/")
+    print(f"Zeus live overlay: http://{bound_host}:{bound_port}/live")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

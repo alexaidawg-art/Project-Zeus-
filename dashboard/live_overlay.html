@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <title>Zeus Live Overlay</title>
+  <style>
+    :root {
+      --bg: #070b14;
+      --stage: #0b1020;
+      --gold: #e2b657;
+      --text: #eef3fb;
+      --muted: #9aa8bb;
+      --card: rgba(12, 18, 32, 0.88);
+      --line: #2c3646;
+      --ok: #3ecf8e;
+      --gift: #f0b429;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Segoe UI", system-ui, sans-serif;
+      overflow: hidden;
+    }
+    .frame {
+      position: relative;
+      width: 100vw;
+      height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background:
+        radial-gradient(circle at 50% 20%, #18233a 0%, var(--bg) 55%);
+    }
+    .stage {
+      position: relative;
+      width: min(100vw, calc(100vh * 9 / 16));
+      height: min(100vh, calc(100vw * 16 / 9));
+      background: var(--stage);
+      border: 10px solid #1a1408;
+      border-radius: 28px;
+      box-shadow:
+        inset 0 0 0 3px #3a2d12,
+        0 0 40px rgba(226, 182, 87, 0.18);
+      overflow: hidden;
+    }
+    @media (orientation: landscape) {
+      .stage {
+        width: min(100vw, calc(100vh * 16 / 9));
+        height: min(100vh, calc(100vw * 9 / 16));
+      }
+    }
+    .crt {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background: repeating-linear-gradient(
+        to bottom,
+        rgba(0, 0, 0, 0.18) 0px,
+        rgba(0, 0, 0, 0.18) 1px,
+        transparent 2px,
+        transparent 4px
+      );
+      mix-blend-mode: multiply;
+      opacity: 0.55;
+    }
+    .crt.off { display: none; }
+    .host-wrap {
+      position: absolute;
+      left: 50%;
+      top: 42%;
+      width: 58%;
+      transform: translate(-50%, -50%);
+      animation: bob 2.8s ease-in-out infinite;
+    }
+    @keyframes bob {
+      0%, 100% { transform: translate(-50%, -50%); }
+      50% { transform: translate(-50%, calc(-50% - 12px)); }
+    }
+    .host-gif, .fallback {
+      width: 100%;
+      height: auto;
+      display: block;
+    }
+    .host-gif { display: none; }
+    .host-gif.visible { display: block; }
+    .fallback.hidden { display: none; }
+    .fallback svg { width: 100%; height: auto; display: block; }
+    .mouth-talk { display: none; }
+    .state-talking .mouth-idle { display: none; }
+    .state-talking .mouth-talk { display: block; animation: talk 0.28s steps(2) infinite; }
+    .state-thinking .eye { animation: think 1.1s ease-in-out infinite; }
+    @keyframes talk {
+      0% { transform: scaleY(0.4); }
+      100% { transform: scaleY(1.15); }
+    }
+    @keyframes think {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.35; }
+    }
+    .badge-row {
+      position: absolute;
+      top: 16px;
+      left: 16px;
+      right: 16px;
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .pill {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      padding: 6px 12px;
+      font-size: 0.85rem;
+      letter-spacing: 0.04em;
+    }
+    .pill strong { color: var(--gold); }
+    .comment-card {
+      position: absolute;
+      left: 16px;
+      right: 16px;
+      bottom: 118px;
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 12px 14px;
+    }
+    .comment-card .who {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--gold);
+      font-weight: 700;
+    }
+    .gift {
+      display: none;
+      background: #3a2a08;
+      color: var(--gift);
+      border-radius: 999px;
+      padding: 2px 8px;
+      font-size: 0.75rem;
+    }
+    .gift.show { display: inline-block; }
+    .comment-card .question {
+      margin-top: 6px;
+      color: var(--text);
+    }
+    .ticker {
+      position: absolute;
+      left: 16px;
+      right: 16px;
+      bottom: 18px;
+      min-height: 84px;
+      background: rgba(7, 11, 20, 0.92);
+      border: 1px solid #3a2d12;
+      border-radius: 16px;
+      padding: 12px 14px;
+    }
+    .ticker .label {
+      color: var(--muted);
+      font-size: 0.75rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+    }
+    .ticker .reply {
+      margin-top: 6px;
+      font-size: 1.05rem;
+      line-height: 1.35;
+    }
+    .controls {
+      position: absolute;
+      right: 16px;
+      top: 52px;
+      display: flex;
+      gap: 8px;
+    }
+    button {
+      border: 0;
+      border-radius: 10px;
+      background: #1d2430;
+      color: var(--text);
+      padding: 6px 10px;
+      cursor: pointer;
+    }
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--ok);
+      display: inline-block;
+      margin-right: 6px;
+    }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <div class="stage state-idle" id="stage">
+      <div class="badge-row">
+        <div class="pill"><span class="status-dot"></span><strong>ZEUS LIVE</strong></div>
+        <div class="pill" id="queue-pill">Queue 0</div>
+      </div>
+      <div class="controls">
+        <button type="button" id="scan-toggle">Scanlines</button>
+      </div>
+      <div class="host-wrap">
+        <img class="host-gif" id="gif-idle" alt="">
+        <img class="host-gif" id="gif-talking" alt="">
+        <img class="host-gif" id="gif-thinking" alt="">
+        <div class="fallback" id="fallback-face">
+          <svg viewBox="0 0 200 200" role="img" aria-label="Zeus host">
+            <circle cx="100" cy="100" r="78" fill="#e2b657"></circle>
+            <circle class="eye" cx="74" cy="86" r="8" fill="#141824"></circle>
+            <circle class="eye" cx="126" cy="86" r="8" fill="#141824"></circle>
+            <rect class="mouth-idle" x="78" y="128" width="44" height="8" rx="4" fill="#8d3b3b"></rect>
+            <ellipse class="mouth-talk" cx="100" cy="132" rx="18" ry="14" fill="#8d3b3b"></ellipse>
+          </svg>
+        </div>
+      </div>
+      <div class="comment-card">
+        <div class="who">
+          <span id="viewer-name">Waiting for chat</span>
+          <span class="gift" id="gift-badge">Gift</span>
+        </div>
+        <div class="question" id="viewer-question">The host is idle and ready.</div>
+      </div>
+      <div class="ticker">
+        <div class="label">Host reply</div>
+        <div class="reply" id="reply-text">Welcome to the Zeus live overlay.</div>
+      </div>
+      <div class="crt" id="crt"></div>
+    </div>
+  </div>
+  <script>
+    (function () {
+      var stage = document.getElementById("stage");
+      var crt = document.getElementById("crt");
+      var queuePill = document.getElementById("queue-pill");
+      var viewerName = document.getElementById("viewer-name");
+      var viewerQuestion = document.getElementById("viewer-question");
+      var replyText = document.getElementById("reply-text");
+      var giftBadge = document.getElementById("gift-badge");
+      var fallback = document.getElementById("fallback-face");
+      var gifs = {
+        idle: document.getElementById("gif-idle"),
+        talking: document.getElementById("gif-talking"),
+        thinking: document.getElementById("gif-thinking")
+      };
+      var loaded = { idle: false, talking: false, thinking: false };
+      var demo = new URLSearchParams(window.location.search).get("demo") === "1";
+      var demoTurns = [
+        { name: "Ada", question: "What should we build tonight?", reply: "Let us keep it kind, curious, and live.", gift: 0, state: "talking" },
+        { name: "Bo", question: "Can you shout out the chat?", reply: "Shout out to everyone hanging out with Zeus.", gift: 25, state: "talking" },
+        { name: "Cy", question: "Need a thinking beat.", reply: "Give me a second to line up the next answer.", gift: 0, state: "thinking" }
+      ];
+      var demoIndex = 0;
+
+      document.getElementById("scan-toggle").addEventListener("click", function () {
+        crt.classList.toggle("off");
+      });
+
+      function setText(node, value) {
+        node.textContent = value == null ? "" : String(value);
+      }
+
+      function showState(state) {
+        var next = state === "talking" || state === "thinking" ? state : "idle";
+        stage.classList.remove("state-idle", "state-talking", "state-thinking");
+        stage.classList.add("state-" + next);
+        var anyGif = false;
+        ["idle", "talking", "thinking"].forEach(function (key) {
+          var visible = key === next && loaded[key];
+          gifs[key].classList.toggle("visible", visible);
+          if (visible) {
+            anyGif = true;
+          }
+        });
+        fallback.classList.toggle("hidden", anyGif);
+      }
+
+      function applyGifPaths(paths) {
+        if (!paths) {
+          return;
+        }
+        ["idle", "talking", "thinking"].forEach(function (key) {
+          var src = paths[key];
+          if (!src || gifs[key].getAttribute("data-src") === src) {
+            return;
+          }
+          gifs[key].setAttribute("data-src", src);
+          gifs[key].onload = function () {
+            loaded[key] = true;
+            showState(stage.className.indexOf("state-talking") >= 0 ? "talking" : (stage.className.indexOf("state-thinking") >= 0 ? "thinking" : "idle"));
+          };
+          gifs[key].onerror = function () {
+            loaded[key] = false;
+            showState("idle");
+          };
+          gifs[key].src = src;
+        });
+      }
+
+      function renderState(payload) {
+        var state = payload && payload.animation_state ? payload.animation_state : "idle";
+        var turn = payload && payload.turn ? payload.turn : null;
+        applyGifPaths(payload && payload.gif_paths);
+        showState(state);
+        setText(queuePill, "Queue " + String(payload && payload.queue_length ? payload.queue_length : 0));
+        if (!turn) {
+          setText(viewerName, "Waiting for chat");
+          setText(viewerQuestion, "The host is idle and ready.");
+          setText(replyText, "Welcome to the Zeus live overlay.");
+          giftBadge.classList.remove("show");
+          return;
+        }
+        setText(viewerName, turn.display_name || "Viewer");
+        setText(viewerQuestion, turn.question || "");
+        setText(replyText, turn.reply_text || "");
+        if (turn.gift_badge || (turn.gift_coins && turn.gift_coins > 0)) {
+          giftBadge.classList.add("show");
+          setText(giftBadge, String(turn.gift_coins || 0) + " coins");
+        } else {
+          giftBadge.classList.remove("show");
+        }
+      }
+
+      function renderDemo() {
+        var turn = demoTurns[demoIndex % demoTurns.length];
+        demoIndex += 1;
+        renderState({
+          animation_state: turn.state,
+          queue_length: 1,
+          gif_paths: {},
+          turn: {
+            display_name: turn.name,
+            question: turn.question,
+            reply_text: turn.reply,
+            gift_coins: turn.gift,
+            gift_badge: turn.gift > 0
+          }
+        });
+      }
+
+      function poll() {
+        if (demo) {
+          renderDemo();
+          return;
+        }
+        fetch("/api/live/state", { headers: { "Accept": "application/json" } })
+          .then(function (response) { return response.json(); })
+          .then(renderState)
+          .catch(function () {
+            setText(replyText, "Live overlay is waiting for the local dashboard server.");
+          });
+      }
+
+      showState("idle");
+      poll();
+      window.setInterval(poll, demo ? 2200 : 900);
+    }());
+  </script>
+</body>
+</html>
