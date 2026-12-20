@@ -230,3 +230,54 @@ def test_task_rejects_invalid_transition_type() -> None:
 
     with pytest.raises(TypeError):
         task.transition("running")
+
+
+def test_task_accepts_explicit_pending_status() -> None:
+    task = Task(
+        task_id="task-001",
+        task_type="development",
+        description="Run tests",
+        assigned_agent="Zeus",
+        priority=1,
+        status=TaskStatus.PENDING,
+    )
+
+    assert task.status is TaskStatus.PENDING
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        TaskStatus.VALIDATING,
+        TaskStatus.AWAITING_APPROVAL,
+        TaskStatus.APPROVED,
+        TaskStatus.RUNNING,
+        TaskStatus.COMPLETED,
+        TaskStatus.FAILED,
+        TaskStatus.REJECTED,
+    ],
+)
+def test_task_rejects_non_pending_initial_status(
+    status: TaskStatus,
+) -> None:
+    with pytest.raises(ValueError, match="status must be TaskStatus.PENDING"):
+        Task(
+            task_id="task-001",
+            task_type="development",
+            description="Run tests",
+            assigned_agent="Zeus",
+            priority=1,
+            status=status,
+        )
+
+
+def test_task_status_cannot_be_mutated_directly() -> None:
+    task = make_task()
+
+    with pytest.raises(AttributeError):
+        task.status = TaskStatus.APPROVED
+
+    assert task.status is TaskStatus.PENDING
+
+    task.transition(TaskStatus.VALIDATING)
+    assert task.status is TaskStatus.VALIDATING
