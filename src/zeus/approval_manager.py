@@ -4,7 +4,16 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import Enum
 
+from zeus.event_log import EventLog
 from zeus.task import Task, TaskStatus
+from zeus.task_events import (
+    TASK_APPROVAL_REQUESTED,
+    TASK_APPROVED,
+    TASK_REJECTED_BY_APPROVAL,
+    TASK_VALIDATED,
+    record_task_event,
+    require_event_log,
+)
 
 
 class ApprovalDecision(str, Enum):
@@ -47,6 +56,7 @@ class ApprovalManager:
     def __init__(
         self,
         auto_approve_task_types: frozenset[str] = frozenset(),
+        event_log: EventLog | None = None,
     ) -> None:
         if not isinstance(auto_approve_task_types, frozenset):
             raise TypeError(
@@ -60,6 +70,7 @@ class ApprovalManager:
                 )
 
         self._auto_approve_task_types = auto_approve_task_types
+        self.event_log = require_event_log(event_log)
         self._records: dict[str, ApprovalRecord] = {}
         self._awaiting: set[str] = set()
         self._sequence = 0
@@ -92,9 +103,16 @@ class ApprovalManager:
                 "task must be pending or validating to request approval"
             )
 
+        record_task_event(self.event_log, TASK_VALIDATED, task)
+
         if self.requires_approval(task):
             task.transition(TaskStatus.AWAITING_APPROVAL)
             self._awaiting.add(task.task_id)
+            record_task_event(
+                self.event_log,
+                TASK_APPROVAL_REQUESTED,
+                task,
+            )
             return task
 
         task.transition(TaskStatus.APPROVED)
@@ -103,6 +121,15 @@ class ApprovalManager:
             ApprovalDecision.APPROVED,
             self.SYSTEM_ACTOR,
             "approval not required",
+        )
+        record_task_event(
+            self.event_log,
+            TASK_APPROVED,
+            task,
+            {
+                "actor": self.SYSTEM_ACTOR,
+                "reason": "approval not required",
+            },
         )
         return task
 
@@ -192,12 +219,24 @@ class ApprovalManager:
 
         task.transition(new_status)
         self._awaiting.discard(task.task_id)
-        return self._store_record(
+        record = self._store_record(
             task.task_id,
             decision,
             approver,
             reason,
         )
+        event_type = (
+            TASK_APPROVED
+            if decision is ApprovalDecision.APPROVED
+            else TASK_REJECTED_BY_APPROVAL
+        )
+        record_task_event(
+            self.event_log,
+            event_type,
+            task,
+            {"actor": approver, "reason": reason},
+        )
+        return record
 
     def _store_record(
         self,

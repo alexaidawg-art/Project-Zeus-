@@ -3,7 +3,13 @@
 
 import pytest
 
-from zeus.agent import Agent
+from zeus.agent import (
+    MERCHANT_TASK_TYPES,
+    ZEUS_TASK_TYPES,
+    Agent,
+    create_merchant_agent,
+    create_zeus_agent,
+)
 
 
 @pytest.fixture
@@ -141,3 +147,27 @@ def test_agent_does_not_accept_partial_task_type(
 ) -> None:
     assert not zeus_agent.can_handle("develop")
     assert not zeus_agent.can_handle("development-extra")
+
+
+def test_create_zeus_agent_uses_bounded_permissions() -> None:
+    agent = create_zeus_agent()
+
+    assert agent.agent_id == "zeus"
+    assert agent.name == "Zeus"
+    assert agent.allowed_task_types == ZEUS_TASK_TYPES
+    assert agent.allowed_task_types == frozenset({"development", "system"})
+    assert agent.can_handle("development")
+    assert agent.can_handle("system")
+    assert not agent.can_handle("commerce")
+
+
+def test_create_merchant_agent_uses_bounded_permissions() -> None:
+    agent = create_merchant_agent()
+
+    assert agent.agent_id == "merchant"
+    assert agent.name == "Merchant"
+    assert agent.allowed_task_types == MERCHANT_TASK_TYPES
+    assert agent.allowed_task_types == frozenset({"commerce"})
+    assert agent.can_handle("commerce")
+    assert not agent.can_handle("development")
+    assert not agent.can_handle("system")
