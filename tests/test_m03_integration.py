@@ -388,14 +388,25 @@ def test_rejected_proposal_is_inspectable_in_handler_result() -> None:
 
 def test_zeus_source_contains_no_network_or_provider_sdk_imports() -> None:
     source_root = Path(__file__).resolve().parents[1] / "src" / "zeus"
+    dashboard_stdlib_allowlist = {
+        "dashboard_server.py": frozenset({"urllib"}),
+        "dashboard.py": frozenset({"urllib"}),
+    }
     offenders: list[str] = []
     for path in sorted(source_root.glob("*.py")):
         contents = path.read_text(encoding="utf-8")
+        allowed = dashboard_stdlib_allowlist.get(path.name, frozenset())
         for marker in FORBIDDEN_IMPORT_MARKERS:
+            if marker in allowed:
+                continue
             if f"import {marker}" in contents or f"from {marker}" in contents:
                 offenders.append(f"{path.name}:{marker}")
 
     assert offenders == []
+    dashboard_server = (source_root / "dashboard_server.py").read_text(encoding="utf-8")
+    assert "from urllib.parse import" in dashboard_server
+    assert "urllib.request" not in dashboard_server
+    assert "http.client" not in dashboard_server
 
 
 def test_timeout_failure_is_logged() -> None:
