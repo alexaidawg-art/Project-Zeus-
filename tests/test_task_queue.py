@@ -54,6 +54,33 @@ def approve(task: Task) -> Task:
     return task
 
 
+def advance_to(task: Task, status: TaskStatus) -> Task:
+    """Move a pending task to ``status`` through legal transitions."""
+    if status is TaskStatus.PENDING:
+        return task
+
+    task.transition(TaskStatus.VALIDATING)
+    if status is TaskStatus.VALIDATING:
+        return task
+    if status is TaskStatus.AWAITING_APPROVAL:
+        task.transition(TaskStatus.AWAITING_APPROVAL)
+        return task
+    if status is TaskStatus.REJECTED:
+        task.transition(TaskStatus.REJECTED)
+        return task
+
+    task.transition(TaskStatus.APPROVED)
+    if status is TaskStatus.APPROVED:
+        return task
+
+    task.transition(TaskStatus.RUNNING)
+    if status is TaskStatus.RUNNING:
+        return task
+
+    task.transition(status)
+    return task
+
+
 def make_approved_task(
     task_id: str = "task-001",
     *,
@@ -199,8 +226,7 @@ def test_enqueue_rejects_non_approved_status(
     status: TaskStatus,
 ) -> None:
     queue = TaskQueue()
-    task = make_task()
-    task.status = status
+    task = advance_to(make_task(), status)
 
     with pytest.raises(ValueError, match="only approved tasks may be enqueued"):
         queue.enqueue(task, zeus_agent)
@@ -262,7 +288,7 @@ def test_claim_skips_task_whose_status_left_approved(
 
     queue.enqueue(stale, zeus_agent)
     queue.enqueue(eligible, zeus_agent)
-    stale.status = TaskStatus.RUNNING
+    stale.transition(TaskStatus.RUNNING)
 
     claimed = queue.claim_next()
 
