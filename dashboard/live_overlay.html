@@ -253,7 +253,13 @@
         thinking: document.getElementById("gif-thinking")
       };
       var loaded = { idle: false, talking: false, thinking: false };
-      var demo = new URLSearchParams(window.location.search).get("demo") === "1";
+      var params = new URLSearchParams(window.location.search);
+      var demo = params.get("demo") === "1";
+      var queryGifPaths = {
+        idle: params.get("idle_gif"),
+        talking: params.get("talking_gif"),
+        thinking: params.get("thinking_gif")
+      };
       var demoTurns = [
         { name: "Ada", question: "What should we build tonight?", reply: "Let us keep it kind, curious, and live.", gift: 0, state: "talking" },
         { name: "Bo", question: "Can you shout out the chat?", reply: "Shout out to everyone hanging out with Zeus.", gift: 25, state: "talking" },
@@ -284,13 +290,40 @@
         fallback.classList.toggle("hidden", anyGif);
       }
 
-      function applyGifPaths(paths) {
-        if (!paths) {
-          return;
+      function isSafeGifPath(src) {
+        if (!src || typeof src !== "string") {
+          return false;
         }
+        var path = src.trim();
+        if (!path) {
+          return false;
+        }
+        if (path.indexOf("\\") >= 0 || path.indexOf("..") >= 0 || path.indexOf("//") === 0) {
+          return false;
+        }
+        if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(path)) {
+          return false;
+        }
+        if (path.toLowerCase().indexOf("javascript") >= 0) {
+          return false;
+        }
+        return true;
+      }
+
+      function applyGifPaths(paths) {
+        var merged = {
+          idle: paths && paths.idle,
+          talking: paths && paths.talking,
+          thinking: paths && paths.thinking
+        };
         ["idle", "talking", "thinking"].forEach(function (key) {
-          var src = paths[key];
-          if (!src || gifs[key].getAttribute("data-src") === src) {
+          if (isSafeGifPath(queryGifPaths[key])) {
+            merged[key] = queryGifPaths[key];
+          }
+        });
+        ["idle", "talking", "thinking"].forEach(function (key) {
+          var src = merged[key];
+          if (!isSafeGifPath(src) || gifs[key].getAttribute("data-src") === src) {
             return;
           }
           gifs[key].setAttribute("data-src", src);

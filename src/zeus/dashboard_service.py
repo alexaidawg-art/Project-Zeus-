@@ -11,6 +11,14 @@ from typing import Any
 
 from zeus.agent import Agent, create_merchant_agent, create_zeus_agent
 from zeus.approval_manager import ApprovalManager, ApprovalRecord
+from zeus.chat_bridge import (
+    ChatBridge,
+    ChatBridgeAuthError,
+    ChatBridgeConfig,
+    ChatBridgeValidationError,
+    TikTokLiveAdapter,
+    bridge_token_required,
+)
 from zeus.config import Config
 from zeus.event_log import Event, EventLog
 from zeus.live_host import (
@@ -87,11 +95,12 @@ DEFAULT_ACTIVITY_LIMIT = 50
 MAX_ACTIVITY_LIMIT = 500
 REDACTED_VALUE = "[redacted]"
 DEFAULT_LIVE_GIF_PATHS: dict[str, str] = {
-    "idle": "idle.gif",
-    "talking": "talking.gif",
-    "thinking": "thinking.gif",
+    "idle": "/assets/idle.gif",
+    "talking": "/assets/talking.gif",
+    "thinking": "/assets/thinking.gif",
 }
 LIVE_ANIMATION_STATES = frozenset({"idle", "talking", "thinking"})
+_UNSAFE_GIF_MARKERS = (":", "\\", "..", "//")
 
 
 class DashboardError(Exception):
@@ -108,6 +117,10 @@ class DashboardNotFoundError(DashboardError):
 
 class DashboardConflictError(DashboardError):
     """Raised when a dashboard write conflicts with lifecycle or permissions."""
+
+
+class DashboardAuthError(DashboardError):
+    """Raised when a bridge request fails shared-secret authentication."""
 
 
 def _validate_text(value: object, field_name: str) -> str:
@@ -203,6 +216,19 @@ def _serialize_event(event: Event) -> dict[str, Any]:
     }
 
 
+def is_safe_overlay_gif_path(value: object) -> bool:
+    """Return whether a GIF path is a safe relative or same-origin path."""
+    if not isinstance(value, str) or not value.strip():
+        return False
+    path = value.strip()
+    lowered = path.lower()
+    if any(marker in path for marker in _UNSAFE_GIF_MARKERS):
+        return False
+    if lowered.startswith("javascript") or "javascript:" in lowered:
+        return False
+    return not path.startswith("//")
+
+
 def _normalize_gif_paths(paths: dict[str, str] | None) -> dict[str, str]:
     """Return configurable overlay GIF paths with safe defaults."""
     normalized = dict(DEFAULT_LIVE_GIF_PATHS)
@@ -213,7 +239,10 @@ def _normalize_gif_paths(paths: dict[str, str] | None) -> dict[str, str]:
             raise DashboardValidationError(f"unknown GIF path key: {key}")
         if not isinstance(value, str) or not value.strip():
             raise DashboardValidationError(f"{key} GIF path must be a non-empty string")
-        normalized[key] = value.strip()
+        cleaned = value.strip()
+        if not is_safe_overlay_gif_path(cleaned):
+            raise DashboardValidationError(f"{key} GIF path must be a safe relative path")
+        normalized[key] = cleaned
     return normalized
 
 
@@ -279,6 +308,8 @@ class DashboardService:
         llm_config: LLMConfig | None = None,
         live_engine: LiveShowEngine | None = None,
         live_gif_paths: dict[str, str] | None = None,
+        chat_bridge: ChatBridge | None = None,
+        tiktok_adapter: TikTokLiveAdapter | None = None,
     ) -> None:
         if not isinstance(approval_manager, ApprovalManager):
             raise TypeError("approval_manager must be an ApprovalManager")
@@ -296,6 +327,10 @@ class DashboardService:
             raise TypeError("live_engine must be a LiveShowEngine or None")
         if live_gif_paths is not None and not isinstance(live_gif_paths, dict):
             raise TypeError("live_gif_paths must be a dictionary or None")
+        if chat_bridge is not None and not isinstance(chat_bridge, ChatBridge):
+            raise TypeError("chat_bridge must be a ChatBridge or None")
+        if tiktok_adapter is not None and not isinstance(tiktok_adapter, TikTokLiveAdapter):
+            raise TypeError("tiktok_adapter must be a TikTokLiveAdapter or None")
 
         self.approval_manager = approval_manager
         self.task_queue = task_queue
@@ -305,6 +340,20 @@ class DashboardService:
         self.llm_config = llm_config
         self.live_engine = live_engine
         self.live_gif_paths = _normalize_gif_paths(live_gif_paths)
+        self.chat_bridge: ChatBridge | None
+        self.tiktok_adapter = (
+            tiktok_adapter if tiktok_adapter is not None else TikTokLiveAdapter()
+        )
+        if chat_bridge is not None:
+            self.chat_bridge = chat_bridge
+        elif live_engine is not None:
+            self.chat_bridge = ChatBridge(
+                live_engine,
+                ChatBridgeConfig(platform="tiktok"),
+                event_log=self.event_log,
+            )
+        else:
+            self.chat_bridge = None
         self._live_animation_state = "idle"
         self._live_comment_seq = 0
         self._agents: dict[str, Agent] = {}
@@ -723,10 +772,87 @@ class DashboardService:
             "state": self.get_live_state(),
         }
 
+    def ingest_tiktok_bridge(
+        self,
+        payload: dict[str, Any],
+        *,
+        token: str | None = None,
+        client_host: str | None = None,
+    ) -> dict[str, Any]:
+        """Normalize TikTok LIVE sidecar events and ingest them through ChatBridge."""
+        engine = self._require_live_engine()
+        bridge = self._require_chat_bridge()
+        if not isinstance(payload, dict):
+            raise DashboardValidationError("request body must be a JSON object")
+        try:
+            self.tiktok_adapter.verify_request_token(token, client_host=client_host)
+        except ChatBridgeAuthError as exc:
+            raise DashboardAuthError(str(exc)) from exc
+
+        comments = []
+        errors = 0
+        raw_events: list[Any]
+        if "events" in payload:
+            events = payload.get("events")
+            if not isinstance(events, list):
+                raise DashboardValidationError("events must be a list")
+            raw_events = events
+        else:
+            raw_events = [payload]
+        for item in raw_events:
+            try:
+                comments.append(self.tiktok_adapter.normalize_event(item))
+            except ChatBridgeValidationError:
+                errors += 1
+        try:
+            batch = bridge.ingest_comments(comments)
+        except ChatBridgeValidationError as exc:
+            raise DashboardValidationError(str(exc)) from exc
+
+        if batch.ingested:
+            self._live_animation_state = "thinking"
+        elif engine.last_turn is not None and batch.dropped:
+            self._live_animation_state = "talking"
+        result = batch.as_dict()
+        result["errors"] = batch.errors + errors
+        result["queue_length"] = engine.queue_length()
+        result["state"] = self.get_live_state()
+        return result
+
+    def get_bridge_status(self) -> dict[str, Any]:
+        """Return live chat-bridge counters without exposing secrets."""
+        queue_length = 0 if self.live_engine is None else self.live_engine.queue_length()
+        stats = {
+            "ingested_count": 0,
+            "moderated_dropped_count": 0,
+            "duplicate_count": 0,
+            "error_count": 0,
+            "last_poll_iso": None,
+            "platform": "tiktok",
+        }
+        if self.chat_bridge is not None:
+            stats = self.chat_bridge.stats.snapshot()
+        return {
+            "ingested_count": stats["ingested_count"],
+            "moderated_dropped_count": stats["moderated_dropped_count"],
+            "duplicate_count": stats["duplicate_count"],
+            "error_count": stats["error_count"],
+            "queue_length": queue_length,
+            "token_required": self.tiktok_adapter.token_required()
+            or bridge_token_required(),
+            "platform": stats["platform"],
+            "last_poll_iso": stats["last_poll_iso"],
+        }
+
     def _require_live_engine(self) -> LiveShowEngine:
         if self.live_engine is None:
             raise DashboardConflictError("live show engine is not configured")
         return self.live_engine
+
+    def _require_chat_bridge(self) -> ChatBridge:
+        if self.chat_bridge is None:
+            raise DashboardConflictError("chat bridge is not configured")
+        return self.chat_bridge
 
 
 def _demo_echo_handler(task: Task) -> dict[str, Any]:

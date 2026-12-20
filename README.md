@@ -94,6 +94,37 @@ The demo server uses the offline `MockProvider`. For a real model, set `GITHUB_T
 
 `VideoStudio` can render a 9:16 clip from a script with `MockTTSProvider` at $0. Optional local TTS uses `espeak-ng` or `piper`. `ffmpeg` is required only for the final MP4 encode. Rendered clips attach to Content Studio drafts as assets and never auto-publish.
 
+Connecting YouTube Live & TikTok LIVE
+
+The chat bridge in `src/zeus/chat_bridge.py` normalizes platform events into `LiveShowEngine` comments. Tests stay offline by injecting a transport callable. Runtime credentials come only from environment variables.
+
+YouTube Live Chat:
+
+```
+export YOUTUBE_API_KEY=your-youtube-data-api-key
+python -m zeus.chat_bridge --video-id YOUR_VIDEO_ID --max-iterations 3
+```
+
+You can pass `--live-chat-id` instead of `--video-id`. The adapter sends the API key in the `X-Goog-Api-Key` header and never writes it into request URLs or error text.
+
+TikTok LIVE uses a local sidecar that POSTs events to the dashboard:
+
+```
+export ZEUS_BRIDGE_TOKEN=choose-a-long-random-token
+curl -X POST http://127.0.0.1:8765/api/live/bridge/tiktok \
+  -H "Content-Type: application/json" \
+  -H "X-Zeus-Bridge-Token: choose-a-long-random-token" \
+  -d '{"event":"comment","msgId":"1","comment":"Hello Zeus","user":{"uniqueId":"ada","nickname":"Ada"}}'
+```
+
+`GET /api/live/bridge/status` reports ingest counters and whether a token is required. It never returns the token. On localhost the token is optional until `ZEUS_BRIDGE_TOKEN` is set.
+
+Custom host GIFs:
+
+Drop `idle.gif`, `talking.gif`, and `thinking.gif` into `dashboard/assets/`. The overlay loads `/assets/idle.gif` by default. You can also point the browser source at safe relative paths:
+
+`http://127.0.0.1:8765/live?idle_gif=/assets/idle.gif&talking_gif=/assets/talking.gif&thinking_gif=/assets/thinking.gif`
+
 Content Studio
 
 Milestone 05 adds a controlled content workspace. Drafts stay separate from published snapshots, and publication requires explicit M02 approval plus an explicit publish step. Optional draft generation can use the offline M03 `MockProvider`.
