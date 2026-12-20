@@ -72,6 +72,14 @@ mypy src/zeus
 
 All required checks must pass before changes are submitted.
 
+Local dashboard
+
+Start the offline demo control center:
+
+python -m zeus.dashboard_server
+
+Then open `http://127.0.0.1:8765/` in a mobile or desktop browser. The server binds to localhost by default and serves `dashboard/index.html`.
+
 Persistence
 
 The persistence layer uses a versioned JSON representation of the graph.

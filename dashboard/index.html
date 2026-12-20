@@ -1,0 +1,746 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='%230e1116'/><text x='8' y='12' text-anchor='middle' font-size='11' fill='%23e2b657'>Z</text></svg>">
+  <title>Zeus Control Center</title>
+  <style>
+    :root {
+      --bg: #0e1116;
+      --bg-elev: #171c24;
+      --bg-card: #1d2430;
+      --line: #2c3646;
+      --text: #eef3fb;
+      --muted: #9aa8bb;
+      --gold: #e2b657;
+      --gold-dim: #8d7030;
+      --ok: #3ecf8e;
+      --warn: #f0b429;
+      --bad: #ef6b6b;
+      --info: #6cb6ff;
+      --tap: 44px;
+      --radius: 16px;
+      --shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Segoe UI", system-ui, sans-serif;
+      min-height: 100%;
+    }
+    body {
+      padding: 12px 12px calc(88px + env(safe-area-inset-bottom));
+    }
+    h1, h2, h3, p { margin: 0; }
+    button, input, select, textarea {
+      font: inherit;
+      color: inherit;
+    }
+    button {
+      min-height: var(--tap);
+      min-width: var(--tap);
+      border: 0;
+      border-radius: 12px;
+      background: var(--bg-card);
+      padding: 0 14px;
+      cursor: pointer;
+    }
+    button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+      outline: 2px solid var(--gold);
+      outline-offset: 2px;
+    }
+    .app-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+    .brand {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .brand strong {
+      font-size: 1.25rem;
+      letter-spacing: 0.02em;
+    }
+    .brand span, .muted { color: var(--muted); }
+    .banner {
+      display: none;
+      background: #3a2410;
+      color: #ffd89a;
+      border: 1px solid #7a5420;
+      border-radius: 12px;
+      padding: 12px;
+      margin-bottom: 12px;
+    }
+    .banner.visible { display: block; }
+    .pills {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+    .pill {
+      background: var(--bg-elev);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 12px;
+    }
+    .pill b {
+      display: block;
+      font-size: 1.35rem;
+      margin-top: 4px;
+    }
+    .section {
+      display: none;
+    }
+    .section.active { display: block; }
+    .section h2 {
+      font-size: 1.05rem;
+      margin: 8px 0 10px;
+    }
+    .toolbar {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .toolbar select, .toolbar input, .field input, .field textarea {
+      width: 100%;
+      min-height: var(--tap);
+      border-radius: 12px;
+      border: 1px solid var(--line);
+      background: var(--bg-elev);
+      padding: 10px 12px;
+    }
+    .card, .task-card, .agent-card, .event-card {
+      background: var(--bg-card);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 14px;
+      margin-bottom: 10px;
+      box-shadow: var(--shadow);
+    }
+    .task-card, .agent-card, .event-card { width: 100%; text-align: left; }
+    .task-card.pending {
+      border-color: var(--gold-dim);
+      background: #241e14;
+    }
+    .row {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      align-items: center;
+    }
+    .status {
+      display: inline-flex;
+      align-items: center;
+      min-height: 28px;
+      border-radius: 999px;
+      padding: 0 10px;
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      background: #243044;
+    }
+    .status.awaiting_approval { background: #4a3814; color: #ffd789; }
+    .status.approved, .status.running { background: #17344d; color: #9fd0ff; }
+    .status.completed { background: #163528; color: #8eefc0; }
+    .status.failed, .status.rejected { background: #3d1d22; color: #ffb0b0; }
+    .stack { display: flex; flex-direction: column; gap: 6px; }
+    .empty {
+      color: var(--muted);
+      padding: 18px 8px;
+      text-align: center;
+    }
+    .nav {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 6px;
+      padding: 8px 8px calc(8px + env(safe-area-inset-bottom));
+      background: rgba(14, 17, 22, 0.96);
+      border-top: 1px solid var(--line);
+    }
+    .nav button {
+      background: transparent;
+      color: var(--muted);
+      font-size: 0.78rem;
+    }
+    .nav button.active {
+      background: var(--bg-card);
+      color: var(--gold);
+    }
+    .drawer-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.55);
+      z-index: 20;
+    }
+    .drawer-backdrop.open { display: block; }
+    .drawer {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      max-height: 92vh;
+      overflow: auto;
+      background: var(--bg-elev);
+      border-radius: 20px 20px 0 0;
+      padding: 16px 16px calc(20px + env(safe-area-inset-bottom));
+    }
+    .drawer h2 { margin-bottom: 10px; }
+    pre, .mono {
+      white-space: pre-wrap;
+      word-break: break-word;
+      background: #10151c;
+      border-radius: 12px;
+      padding: 10px;
+      color: #d5deea;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.82rem;
+    }
+    .actions {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-top: 12px;
+    }
+    .approve { background: #1f6a45; }
+    .reject { background: #7a2d34; }
+    .ghost { background: transparent; border: 1px solid var(--line); }
+    .field { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+    .feedback {
+      min-height: 1.2em;
+      margin-top: 8px;
+      color: var(--gold);
+    }
+    .toggle {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-height: var(--tap);
+    }
+    .toggle input { width: 28px; height: 28px; }
+    .decision-panel {
+      background: #241e14;
+      border: 1px solid var(--gold-dim);
+      border-radius: 14px;
+      padding: 12px;
+    }
+    @media (min-width: 720px) {
+      body { max-width: 920px; margin: 0 auto; padding-bottom: 96px; }
+      .pills { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+      .nav {
+        left: 50%;
+        right: auto;
+        width: min(920px, 100%);
+        transform: translateX(-50%);
+      }
+      .drawer {
+        left: 50%;
+        right: auto;
+        width: min(640px, calc(100% - 32px));
+        transform: translateX(-50%);
+        border-radius: 20px;
+        bottom: 24px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand">
+      <strong>Zeus Control Center</strong>
+      <span>Local mobile dashboard</span>
+    </div>
+    <button id="refresh-btn" type="button">Refresh</button>
+  </header>
+
+  <div id="connection-banner" class="banner" role="status">
+    Dashboard server unavailable. Open this page from the local Zeus server to inspect live tasks and submit approvals.
+  </div>
+  <div id="error-banner" class="banner" role="alert"></div>
+
+  <section id="view-overview" class="section active">
+    <div id="overview-pills" class="pills"></div>
+    <h2>Pending approvals</h2>
+    <div id="pending-list"></div>
+    <h2>Task queue</h2>
+    <div class="toolbar">
+      <select id="status-filter" aria-label="Filter tasks by status">
+        <option value="">All statuses</option>
+        <option value="awaiting_approval">Awaiting approval</option>
+        <option value="approved">Approved / queued</option>
+        <option value="running">Running</option>
+        <option value="completed">Completed</option>
+        <option value="failed">Failed</option>
+        <option value="rejected">Rejected</option>
+        <option value="pending">Pending</option>
+      </select>
+    </div>
+    <div id="task-list"></div>
+  </section>
+
+  <section id="view-agents" class="section">
+    <h2>Agents</h2>
+    <div id="agent-list"></div>
+  </section>
+
+  <section id="view-history" class="section">
+    <h2>Execution history</h2>
+    <div id="history-list"></div>
+    <h2>System activity</h2>
+    <label class="toggle">
+      <input id="errors-only" type="checkbox">
+      Errors only
+    </label>
+    <div id="activity-list"></div>
+  </section>
+
+  <section id="view-config" class="section">
+    <h2>Configuration</h2>
+    <div id="config-panel" class="card"></div>
+  </section>
+
+  <nav class="nav" aria-label="Dashboard sections">
+    <button type="button" data-view="overview" class="active">Queue</button>
+    <button type="button" data-view="agents">Agents</button>
+    <button type="button" data-view="history">History</button>
+    <button type="button" data-view="config">Config</button>
+  </nav>
+
+  <div id="drawer-backdrop" class="drawer-backdrop">
+    <div class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
+      <div class="row">
+        <h2 id="drawer-title">Task detail</h2>
+        <button id="close-drawer" class="ghost" type="button">Close</button>
+      </div>
+      <div id="drawer-body" class="stack"></div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      var state = {
+        connected: false,
+        overview: null,
+        tasks: [],
+        agents: [],
+        history: [],
+        activity: [],
+        config: null,
+        selectedTask: null
+      };
+
+      var els = {
+        banner: document.getElementById("connection-banner"),
+        errorBanner: document.getElementById("error-banner"),
+        pills: document.getElementById("overview-pills"),
+        pending: document.getElementById("pending-list"),
+        tasks: document.getElementById("task-list"),
+        agents: document.getElementById("agent-list"),
+        history: document.getElementById("history-list"),
+        activity: document.getElementById("activity-list"),
+        config: document.getElementById("config-panel"),
+        filter: document.getElementById("status-filter"),
+        errorsOnly: document.getElementById("errors-only"),
+        drawer: document.getElementById("drawer-backdrop"),
+        drawerBody: document.getElementById("drawer-body"),
+        refresh: document.getElementById("refresh-btn"),
+        closeDrawer: document.getElementById("close-drawer")
+      };
+
+      function clearNode(node) {
+        while (node.firstChild) {
+          node.removeChild(node.firstChild);
+        }
+      }
+
+      function el(tag, className, text) {
+        var node = document.createElement(tag);
+        if (className) {
+          node.className = className;
+        }
+        if (text !== undefined && text !== null) {
+          node.textContent = String(text);
+        }
+        return node;
+      }
+
+      function setBanner(connected, message) {
+        state.connected = connected;
+        if (connected) {
+          els.banner.classList.remove("visible");
+        } else {
+          els.banner.classList.add("visible");
+        }
+        if (message) {
+          els.errorBanner.textContent = message;
+          els.errorBanner.classList.add("visible");
+        } else {
+          els.errorBanner.textContent = "";
+          els.errorBanner.classList.remove("visible");
+        }
+      }
+
+      function api(path, options) {
+        return fetch(path, options).then(function (response) {
+          return response.json().then(function (payload) {
+            if (!response.ok) {
+              var error = new Error(payload.error || "Request failed");
+              error.status = response.status;
+              throw error;
+            }
+            return payload;
+          });
+        });
+      }
+
+      function statusClass(status) {
+        return "status " + String(status || "");
+      }
+
+      function renderEmpty(container, message) {
+        clearNode(container);
+        container.appendChild(el("div", "empty", message));
+      }
+
+      function renderPills(overview) {
+        clearNode(els.pills);
+        var items = [
+          ["Agents", overview.agents],
+          ["Awaiting", overview.awaiting_approval],
+          ["Queued", overview.queued],
+          ["Completed", overview.completed],
+          ["Failed", overview.failed],
+          ["Rejected", overview.rejected]
+        ];
+        items.forEach(function (item) {
+          var pill = el("div", "pill");
+          pill.appendChild(el("span", "muted", item[0]));
+          pill.appendChild(el("b", "", item[1]));
+          els.pills.appendChild(pill);
+        });
+      }
+
+      function taskButton(task) {
+        var button = el("button", "task-card" + (task.awaiting_approval ? " pending" : ""));
+        button.type = "button";
+        var top = el("div", "row");
+        top.appendChild(el("strong", "", task.task_id));
+        top.appendChild(el("span", statusClass(task.status), task.status.replace("_", " ")));
+        button.appendChild(top);
+        button.appendChild(el("div", "", task.description));
+        button.appendChild(el("div", "muted", task.assigned_agent + " · " + task.task_type));
+        button.addEventListener("click", function () {
+          openTask(task.task_id);
+        });
+        return button;
+      }
+
+      function renderTaskLists(tasks) {
+        var pending = tasks.filter(function (task) {
+          return task.status === "awaiting_approval";
+        });
+        if (!pending.length) {
+          renderEmpty(els.pending, "No tasks are waiting for approval.");
+        } else {
+          clearNode(els.pending);
+          pending.forEach(function (task) {
+            els.pending.appendChild(taskButton(task));
+          });
+        }
+
+        var filter = els.filter.value;
+        var visible = tasks.filter(function (task) {
+          if (filter) {
+            return task.status === filter;
+          }
+          return task.status !== "awaiting_approval";
+        });
+        if (!visible.length) {
+          renderEmpty(els.tasks, "No tasks match this filter.");
+        } else {
+          clearNode(els.tasks);
+          visible.forEach(function (task) {
+            els.tasks.appendChild(taskButton(task));
+          });
+        }
+      }
+
+      function renderAgents(agents) {
+        if (!agents.length) {
+          renderEmpty(els.agents, "No agents are registered.");
+          return;
+        }
+        clearNode(els.agents);
+        agents.forEach(function (agent) {
+          var card = el("article", "agent-card");
+          card.appendChild(el("strong", "", agent.name));
+          card.appendChild(el("div", "muted", agent.agent_id));
+          card.appendChild(el("div", "", "Permissions: " + agent.allowed_task_types.join(", ")));
+          card.appendChild(el("div", "", "Assigned tasks: " + agent.assigned_tasks));
+          card.appendChild(el("div", "", "Active tasks: " + agent.active_tasks));
+          els.agents.appendChild(card);
+        });
+      }
+
+      function renderHistory(history) {
+        if (!history.length) {
+          renderEmpty(els.history, "No completed, failed, or rejected tasks yet.");
+          return;
+        }
+        clearNode(els.history);
+        history.forEach(function (task) {
+          els.history.appendChild(taskButton(task));
+        });
+      }
+
+      function renderActivity(events) {
+        if (!events.length) {
+          renderEmpty(els.activity, "No activity recorded.");
+          return;
+        }
+        clearNode(els.activity);
+        events.forEach(function (event) {
+          var card = el("article", "event-card");
+          card.appendChild(el("strong", "", event.event_type));
+          card.appendChild(el("div", "muted", "#" + event.sequence + " · " + event.timestamp));
+          var payload = el("pre", "mono", JSON.stringify(event.payload, null, 2));
+          card.appendChild(payload);
+          els.activity.appendChild(card);
+        });
+      }
+
+      function appendConfigGroup(container, title, values) {
+        container.appendChild(el("h3", "", title));
+        if (!values) {
+          container.appendChild(el("p", "muted", "No LLM configuration is attached."));
+          return;
+        }
+        Object.keys(values).forEach(function (key) {
+          var row = el("div", "row");
+          row.appendChild(el("span", "muted", key));
+          row.appendChild(el("span", "", values[key]));
+          container.appendChild(row);
+        });
+      }
+
+      function renderConfig(config) {
+        clearNode(els.config);
+        appendConfigGroup(els.config, "Connectome", config.connectome);
+        appendConfigGroup(els.config, "LLM", config.llm);
+        els.config.appendChild(el("p", "muted", "Secrets and API keys are never displayed."));
+      }
+
+      function addDetail(container, label, value) {
+        var block = el("div", "stack");
+        block.appendChild(el("span", "muted", label));
+        if (value && typeof value === "object") {
+          block.appendChild(el("pre", "mono", JSON.stringify(value, null, 2)));
+        } else {
+          block.appendChild(el("div", "", value === null || value === undefined || value === "" ? "—" : value));
+        }
+        container.appendChild(block);
+      }
+
+      function openTask(taskId) {
+        if (!state.connected) {
+          setBanner(false, "Connect to the local dashboard server to inspect task details.");
+          return;
+        }
+        api("/api/tasks/" + encodeURIComponent(taskId)).then(function (task) {
+          state.selectedTask = task;
+          renderDrawer(task);
+          els.drawer.classList.add("open");
+        }).catch(function (error) {
+          setBanner(true, error.message);
+        });
+      }
+
+      function renderDrawer(task, message) {
+        clearNode(els.drawerBody);
+        document.getElementById("drawer-title").textContent = task.task_id;
+        addDetail(els.drawerBody, "Description", task.description);
+        addDetail(els.drawerBody, "Status", task.status);
+        addDetail(els.drawerBody, "Assigned agent", task.assigned_agent);
+
+        if (task.status === "awaiting_approval") {
+          var panel = el("div", "decision-panel");
+          var approverField = el("label", "field");
+          approverField.appendChild(el("span", "muted", "Approver or reviewer"));
+          var actorInput = el("input");
+          actorInput.id = "actor-input";
+          actorInput.autocomplete = "name";
+          actorInput.placeholder = "Your name";
+          approverField.appendChild(actorInput);
+
+          var reasonField = el("label", "field");
+          reasonField.appendChild(el("span", "muted", "Reason"));
+          var reasonInput = el("textarea");
+          reasonInput.id = "reason-input";
+          reasonInput.rows = 3;
+          reasonInput.placeholder = "Optional for approval, required for rejection";
+          reasonField.appendChild(reasonInput);
+
+          var actions = el("div", "actions");
+          var approveBtn = el("button", "approve", "Approve");
+          approveBtn.type = "button";
+          var rejectBtn = el("button", "reject", "Reject");
+          rejectBtn.type = "button";
+          actions.appendChild(approveBtn);
+          actions.appendChild(rejectBtn);
+
+          var feedback = el("div", "feedback");
+          feedback.id = "decision-feedback";
+          if (message) {
+            feedback.textContent = message;
+          }
+
+          approveBtn.addEventListener("click", function () {
+            submitDecision("approve", task.task_id, actorInput.value, reasonInput.value, feedback);
+          });
+          rejectBtn.addEventListener("click", function () {
+            submitDecision("reject", task.task_id, actorInput.value, reasonInput.value, feedback);
+          });
+
+          panel.appendChild(approverField);
+          panel.appendChild(reasonField);
+          panel.appendChild(actions);
+          panel.appendChild(feedback);
+          els.drawerBody.appendChild(panel);
+        } else if (message) {
+          var done = el("div", "feedback");
+          done.id = "decision-feedback";
+          done.textContent = message;
+          els.drawerBody.appendChild(done);
+        }
+
+        addDetail(els.drawerBody, "Type", task.task_type);
+        addDetail(els.drawerBody, "Priority", task.priority);
+        addDetail(els.drawerBody, "Retry count", task.retry_count);
+        addDetail(els.drawerBody, "Payload", task.input_data);
+        addDetail(els.drawerBody, "Approval record", task.approval);
+        addDetail(els.drawerBody, "Result", task.result);
+        addDetail(els.drawerBody, "Error details", task.error_record || task.error);
+      }
+
+      function submitDecision(kind, taskId, actor, reason, feedback) {
+        if (!actor || !actor.trim()) {
+          feedback.textContent = "Enter an approver or reviewer name.";
+          return;
+        }
+        if (kind === "reject" && (!reason || !reason.trim())) {
+          feedback.textContent = "A rejection reason is required.";
+          return;
+        }
+        var body;
+        if (kind === "approve") {
+          body = { approver: actor, reason: reason, enqueue: true };
+        } else {
+          body = { reviewer: actor, reason: reason };
+        }
+        api("/api/tasks/" + encodeURIComponent(taskId) + "/" + kind, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body)
+        }).then(function (result) {
+          var message = kind === "approve" ? "Task approved." : "Task rejected.";
+          renderDrawer(result, message);
+          return loadAll();
+        }).catch(function (error) {
+          feedback.textContent = error.message;
+        });
+      }
+
+      function closeDrawer() {
+        els.drawer.classList.remove("open");
+      }
+
+      function showView(name) {
+        var sections = document.querySelectorAll(".section");
+        for (var i = 0; i < sections.length; i += 1) {
+          sections[i].classList.remove("active");
+        }
+        document.getElementById("view-" + name).classList.add("active");
+        var buttons = document.querySelectorAll(".nav button");
+        for (var j = 0; j < buttons.length; j += 1) {
+          buttons[j].classList.toggle("active", buttons[j].getAttribute("data-view") === name);
+        }
+      }
+
+      function loadAll() {
+        var errorsOnly = els.errorsOnly.checked ? "true" : "false";
+        return Promise.all([
+          api("/api/overview"),
+          api("/api/tasks"),
+          api("/api/agents"),
+          api("/api/history"),
+          api("/api/activity?limit=50&errors_only=" + errorsOnly),
+          api("/api/config")
+        ]).then(function (results) {
+          state.overview = results[0];
+          state.tasks = results[1].tasks || [];
+          state.agents = results[2].agents || [];
+          state.history = results[3].history || [];
+          state.activity = results[4].events || [];
+          state.config = results[5];
+          setBanner(true, "");
+          renderPills(state.overview);
+          renderTaskLists(state.tasks);
+          renderAgents(state.agents);
+          renderHistory(state.history);
+          renderActivity(state.activity);
+          renderConfig(state.config);
+        }).catch(function () {
+          setBanner(false, "");
+          renderEmpty(els.pending, "Waiting for the local dashboard server.");
+          renderEmpty(els.tasks, "No live task data is available.");
+          renderEmpty(els.agents, "Agent status is unavailable offline.");
+          renderEmpty(els.history, "Execution history is unavailable offline.");
+          renderEmpty(els.activity, "System activity is unavailable offline.");
+          clearNode(els.config);
+          els.config.appendChild(el("p", "muted", "Configuration is available when the local server is running."));
+        });
+      }
+
+      document.querySelectorAll(".nav button").forEach(function (button) {
+        button.addEventListener("click", function () {
+          showView(button.getAttribute("data-view"));
+        });
+      });
+      els.filter.addEventListener("change", function () {
+        renderTaskLists(state.tasks);
+      });
+      els.errorsOnly.addEventListener("change", function () {
+        loadAll();
+      });
+      els.refresh.addEventListener("click", function () {
+        loadAll();
+      });
+      els.closeDrawer.addEventListener("click", closeDrawer);
+      els.drawer.addEventListener("click", function (event) {
+        if (event.target === els.drawer) {
+          closeDrawer();
+        }
+      });
+
+      loadAll();
+    }());
+  </script>
+</body>
+</html>
