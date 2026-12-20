@@ -388,14 +388,15 @@ def test_rejected_proposal_is_inspectable_in_handler_result() -> None:
 
 def test_zeus_source_contains_no_network_or_provider_sdk_imports() -> None:
     source_root = Path(__file__).resolve().parents[1] / "src" / "zeus"
-    dashboard_stdlib_allowlist = {
+    stdlib_allowlist = {
         "dashboard_server.py": frozenset({"urllib"}),
         "dashboard.py": frozenset({"urllib"}),
+        "openai_compatible_provider.py": frozenset({"urllib"}),
     }
     offenders: list[str] = []
     for path in sorted(source_root.glob("*.py")):
         contents = path.read_text(encoding="utf-8")
-        allowed = dashboard_stdlib_allowlist.get(path.name, frozenset())
+        allowed = stdlib_allowlist.get(path.name, frozenset())
         for marker in FORBIDDEN_IMPORT_MARKERS:
             if marker in allowed:
                 continue
@@ -407,6 +408,16 @@ def test_zeus_source_contains_no_network_or_provider_sdk_imports() -> None:
     assert "from urllib.parse import" in dashboard_server
     assert "urllib.request" not in dashboard_server
     assert "http.client" not in dashboard_server
+    provider_source = (source_root / "openai_compatible_provider.py").read_text(
+        encoding="utf-8"
+    )
+    assert "urllib.request" in provider_source
+    live_host = (source_root / "live_host.py").read_text(encoding="utf-8")
+    assert "urllib.request" not in live_host
+    for path in sorted(source_root.glob("*.py")):
+        if path.name == "openai_compatible_provider.py":
+            continue
+        assert "urllib.request" not in path.read_text(encoding="utf-8")
 
 
 def test_timeout_failure_is_logged() -> None:
