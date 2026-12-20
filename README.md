@@ -80,6 +80,10 @@ python -m zeus.dashboard_server
 
 Then open `http://127.0.0.1:8765/` in a mobile or desktop browser. The server binds to localhost by default and serves `dashboard/index.html`.
 
+Content Studio
+
+Milestone 05 adds a controlled content workspace. Drafts stay separate from published snapshots, and publication requires explicit M02 approval plus an explicit publish step. Optional draft generation can use the offline M03 `MockProvider`.
+
 Persistence
 
 The persistence layer uses a versioned JSON representation of the graph.
