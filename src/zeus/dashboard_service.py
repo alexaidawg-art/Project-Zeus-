@@ -27,6 +27,12 @@ from zeus.live_host import (
     LiveShowEngine,
     ViewerComment,
 )
+from zeus.live_runner import (
+    LiveRunnerConfig,
+    LiveRunnerValidationError,
+    LiveShowRunner,
+    normalize_tiktok_username,
+)
 from zeus.llm_interface import LLMClient, LLMConfig
 from zeus.mock_provider import MockProvider
 from zeus.task import Task, TaskStatus
@@ -310,6 +316,8 @@ class DashboardService:
         live_gif_paths: dict[str, str] | None = None,
         chat_bridge: ChatBridge | None = None,
         tiktok_adapter: TikTokLiveAdapter | None = None,
+        live_runner: LiveShowRunner | None = None,
+        live_runner_config: LiveRunnerConfig | None = None,
     ) -> None:
         if not isinstance(approval_manager, ApprovalManager):
             raise TypeError("approval_manager must be an ApprovalManager")
@@ -331,6 +339,12 @@ class DashboardService:
             raise TypeError("chat_bridge must be a ChatBridge or None")
         if tiktok_adapter is not None and not isinstance(tiktok_adapter, TikTokLiveAdapter):
             raise TypeError("tiktok_adapter must be a TikTokLiveAdapter or None")
+        if live_runner is not None and not isinstance(live_runner, LiveShowRunner):
+            raise TypeError("live_runner must be a LiveShowRunner or None")
+        if live_runner_config is not None and not isinstance(
+            live_runner_config, LiveRunnerConfig
+        ):
+            raise TypeError("live_runner_config must be a LiveRunnerConfig or None")
 
         self.approval_manager = approval_manager
         self.task_queue = task_queue
@@ -354,6 +368,17 @@ class DashboardService:
             )
         else:
             self.chat_bridge = None
+        self.live_runner: LiveShowRunner | None
+        if live_runner is not None:
+            self.live_runner = live_runner
+        elif live_engine is not None:
+            self.live_runner = LiveShowRunner(
+                live_engine,
+                live_runner_config,
+                event_log=self.event_log,
+            )
+        else:
+            self.live_runner = None
         self._live_animation_state = "idle"
         self._live_comment_seq = 0
         self._agents: dict[str, Agent] = {}
@@ -681,6 +706,7 @@ class DashboardService:
 
     def get_live_state(self) -> dict[str, Any]:
         """Return the current live-host overlay state."""
+        runner_status = self._runner_status_or_idle()
         if self.live_engine is None:
             return {
                 "enabled": False,
@@ -689,9 +715,13 @@ class DashboardService:
                 "queue_length": 0,
                 "total_answered": 0,
                 "gif_paths": dict(self.live_gif_paths),
+                "is_live": False,
+                "sidecar_running": False,
             }
         last_turn = self.live_engine.last_turn
         animation = self._live_animation_state
+        if runner_status["is_live"]:
+            animation = str(runner_status["animation_state"])
         if animation not in LIVE_ANIMATION_STATES:
             animation = "idle"
         return {
@@ -701,6 +731,8 @@ class DashboardService:
             "queue_length": self.live_engine.queue_length(),
             "total_answered": self.live_engine.total_answered(),
             "gif_paths": dict(self.live_gif_paths),
+            "is_live": bool(runner_status["is_live"]),
+            "sidecar_running": bool(runner_status["sidecar_running"]),
         }
 
     def ingest_live_comment(
@@ -737,10 +769,11 @@ class DashboardService:
         except (TypeError, ValueError) as exc:
             raise DashboardValidationError(str(exc)) from exc
 
-        if result.moderation.action == "crisis_help" and result.turn is not None:
-            self._live_animation_state = "talking"
-        elif result.queued:
-            self._live_animation_state = "thinking"
+        if not self._runner_is_live():
+            if result.moderation.action == "crisis_help" and result.turn is not None:
+                self._live_animation_state = "talking"
+            elif result.queued:
+                self._live_animation_state = "thinking"
         payload = {
             "queued": result.queued,
             "moderation": {
@@ -759,13 +792,15 @@ class DashboardService:
         engine = self._require_live_engine()
         turn = engine.next_turn()
         if turn is None:
-            self._live_animation_state = "idle"
+            if not self._runner_is_live():
+                self._live_animation_state = "idle"
             return {
                 "advanced": False,
                 "turn": None,
                 "state": self.get_live_state(),
             }
-        self._live_animation_state = turn.animation_state
+        if not self._runner_is_live():
+            self._live_animation_state = turn.animation_state
         return {
             "advanced": True,
             "turn": _serialize_host_turn(turn),
@@ -809,10 +844,11 @@ class DashboardService:
         except ChatBridgeValidationError as exc:
             raise DashboardValidationError(str(exc)) from exc
 
-        if batch.ingested:
-            self._live_animation_state = "thinking"
-        elif engine.last_turn is not None and batch.dropped:
-            self._live_animation_state = "talking"
+        if not self._runner_is_live():
+            if batch.ingested:
+                self._live_animation_state = "thinking"
+            elif engine.last_turn is not None and batch.dropped:
+                self._live_animation_state = "talking"
         result = batch.as_dict()
         result["errors"] = batch.errors + errors
         result["queue_length"] = engine.queue_length()
@@ -844,10 +880,107 @@ class DashboardService:
             "last_poll_iso": stats["last_poll_iso"],
         }
 
+    def go_live(self, tiktok_username: str | None = None) -> dict[str, Any]:
+        """Start the automatic go-live loop and optional TikTok sidecar."""
+        runner = self._require_live_runner()
+        try:
+            if tiktok_username is not None:
+                normalize_tiktok_username(tiktok_username)
+            return runner.go_live(tiktok_username)
+        except LiveRunnerValidationError as exc:
+            raise DashboardValidationError(str(exc)) from exc
+
+    def stop_live(self) -> dict[str, Any]:
+        """Stop the go-live loop and any supervised TikTok sidecar."""
+        runner = self.live_runner
+        if runner is None:
+            return {
+                "is_live": False,
+                "animation_state": "idle",
+                "turns_completed": 0,
+                "sidecar_running": False,
+                "tiktok_username": None,
+                "last_error": None,
+            }
+        return runner.stop_live()
+
+    def get_runner_status(self) -> dict[str, Any]:
+        """Return go-live runner status without exposing secrets."""
+        runner = self.live_runner
+        if runner is None:
+            return {
+                "is_live": False,
+                "animation_state": "idle",
+                "turns_completed": 0,
+                "sidecar_running": False,
+                "tiktok_username": None,
+                "last_error": None,
+            }
+        return runner.status()
+
+    def configure_live_runner(
+        self,
+        *,
+        tiktok_username: str | None = None,
+        auto_start_tiktok_sidecar: bool | None = None,
+    ) -> None:
+        """Replace runner config before go-live, preserving the current engine."""
+        engine = self._require_live_engine()
+        current = (
+            self.live_runner.config
+            if self.live_runner is not None
+            else LiveRunnerConfig()
+        )
+        username = (
+            current.tiktok_username
+            if tiktok_username is None
+            else tiktok_username
+        )
+        sidecar = (
+            current.auto_start_tiktok_sidecar
+            if auto_start_tiktok_sidecar is None
+            else auto_start_tiktok_sidecar
+        )
+        try:
+            config = LiveRunnerConfig(
+                poll_interval_seconds=current.poll_interval_seconds,
+                min_turn_gap_seconds=current.min_turn_gap_seconds,
+                max_talking_seconds=current.max_talking_seconds,
+                words_per_second=current.words_per_second,
+                respond_only_when_queued=current.respond_only_when_queued,
+                tiktok_username=username,
+                bridge_url=current.bridge_url,
+                auto_start_tiktok_sidecar=sidecar,
+            )
+        except LiveRunnerValidationError as exc:
+            raise DashboardValidationError(str(exc)) from exc
+        if self.live_runner is not None and self.live_runner.status()["is_live"]:
+            raise DashboardConflictError("cannot reconfigure runner while live")
+        self.live_runner = LiveShowRunner(
+            engine,
+            config,
+            event_log=self.event_log,
+        )
+
+    def _runner_is_live(self) -> bool:
+        runner = self.live_runner
+        return bool(runner is not None and runner.status()["is_live"])
+
+    def _runner_status_or_idle(self) -> dict[str, Any]:
+        runner = self.live_runner
+        if runner is None:
+            return {"is_live": False, "sidecar_running": False, "animation_state": "idle"}
+        return runner.status()
+
     def _require_live_engine(self) -> LiveShowEngine:
         if self.live_engine is None:
             raise DashboardConflictError("live show engine is not configured")
         return self.live_engine
+
+    def _require_live_runner(self) -> LiveShowRunner:
+        if self.live_runner is None:
+            raise DashboardConflictError("live show runner is not configured")
+        return self.live_runner
 
     def _require_chat_bridge(self) -> ChatBridge:
         if self.chat_bridge is None:

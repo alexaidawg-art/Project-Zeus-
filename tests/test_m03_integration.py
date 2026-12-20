@@ -394,6 +394,7 @@ def test_zeus_source_contains_no_network_or_provider_sdk_imports() -> None:
         "openai_compatible_provider.py": frozenset({"urllib"}),
         "chat_bridge.py": frozenset({"urllib"}),
         "video_studio.py": frozenset({"subprocess"}),
+        "live_runner.py": frozenset({"subprocess"}),
     }
     offenders: list[str] = []
     for path in sorted(source_root.glob("*.py")):

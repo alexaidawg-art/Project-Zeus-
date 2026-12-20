@@ -107,7 +107,27 @@ python -m zeus.chat_bridge --video-id YOUR_VIDEO_ID --max-iterations 3
 
 You can pass `--live-chat-id` instead of `--video-id`. The adapter sends the API key in the `X-Goog-Api-Key` header and never writes it into request URLs or error text.
 
-TikTok LIVE uses a local sidecar that POSTs events to the dashboard:
+TikTok LIVE uses a local sidecar that POSTs events to the dashboard. The optional `TikTokLive` package is installed only by the operator; it is not a Zeus runtime dependency.
+
+One-command Go-Live with automatic TikTok comment and gift forwarding:
+
+```
+pip install TikTokLive
+export ZEUS_BRIDGE_TOKEN=choose-a-long-random-token
+python -m zeus.dashboard_server --go-live --tiktok-user YOUR_HANDLE
+```
+
+`--tiktok-user` may be omitted when `ZEUS_TIKTOK_USERNAME` is set. The dashboard starts `scripts/tiktok_sidecar.py` as a supervised child process, Zeus answers queued comments on his own pacing, and `/live` swaps `idle.gif`, `thinking.gif`, and `talking.gif` from `/api/live/state`. Stop with `POST /api/live/stop` or Ctrl+C.
+
+You can also start the sidecar yourself:
+
+```
+python scripts/tiktok_sidecar.py --username YOUR_HANDLE
+```
+
+If `TikTokLive` is not installed, the sidecar exits with: `Install optional TikTok listener with: pip install TikTokLive`.
+
+Manual ingest remains available:
 
 ```
 export ZEUS_BRIDGE_TOKEN=choose-a-long-random-token
@@ -117,7 +137,7 @@ curl -X POST http://127.0.0.1:8765/api/live/bridge/tiktok \
   -d '{"event":"comment","msgId":"1","comment":"Hello Zeus","user":{"uniqueId":"ada","nickname":"Ada"}}'
 ```
 
-`GET /api/live/bridge/status` reports ingest counters and whether a token is required. It never returns the token. On localhost the token is optional until `ZEUS_BRIDGE_TOKEN` is set.
+`GET /api/live/bridge/status` reports ingest counters and whether a token is required. It never returns the token. On localhost the token is optional until `ZEUS_BRIDGE_TOKEN` is set. `POST /api/live/go-live`, `GET /api/live/runner/status`, and `POST /api/live/stop` control the automatic show runner.
 
 Custom host GIFs:
 

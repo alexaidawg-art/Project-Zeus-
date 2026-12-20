@@ -1,5 +1,7 @@
 """Convenience exports and module entry point for the Zeus dashboard."""
 
+import sys
+
 from zeus.dashboard_server import (
     DashboardServer,
     default_index_path,
@@ -32,4 +34,4 @@ __all__ = [
 
 
 if __name__ == "__main__":
-    main()
+    main(argv=sys.argv[1:])
