@@ -7,6 +7,7 @@ import re
 import shutil
 import struct
 import subprocess
+import tempfile
 import wave
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -345,6 +346,42 @@ class LocalCommandTTSProvider:
             model = str(_validate_existing_file(self.piper_model, "piper_model"))
             return [binary, "--model", model, "--output_file", output, "--", text]
         return [binary, "-w", output, "--", text]
+
+
+class FliteTTSProvider:
+    """Use FFmpeg's local Flite synthesizer, with text in a private input file."""
+
+    provider_name = "local-flite"
+
+    def __init__(self, binary: str = "ffmpeg") -> None:
+        self.binary = binary
+
+    def synthesize(self, text: str, output_path: Path) -> TTSResult:
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("speech text must be non-empty")
+        # Never interpolate viewer/model text into a shell or filter expression.
+        with tempfile.TemporaryDirectory(prefix="zeus-flite-") as directory:
+            work = Path(directory)
+            (work / "script.txt").write_text(text, encoding="utf-8")
+            try:
+                subprocess.run(
+                    [
+                        self.binary, "-nostdin", "-hide_banner", "-loglevel", "error",
+                        "-f", "lavfi", "-i", "flite=textfile=script.txt:voice=rms",
+                        "-t", "45", "-c:a", "pcm_s16le", "voice.wav",
+                    ],
+                    cwd=work,
+                    check=True,
+                    shell=False,
+                    timeout=20,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise VideoRenderError("local Flite synthesis failed") from exc
+            shutil.copyfile(work / "voice.wav", output_path)
+        duration, rate = read_wav_duration(output_path)
+        return TTSResult(output_path, duration, self.provider_name, rate)
 
 
 def estimate_speech_duration(

@@ -118,6 +118,49 @@ Unset both `ZEUS_LLM_PROVIDER` and `ZEUS_LLM_MODEL` to restore the offline demo.
 
 `VideoStudio` can render a 9:16 clip from a script with `MockTTSProvider` at $0. Optional local TTS uses `espeak-ng` or `piper`. `ffmpeg` is required only for the final MP4 encode. Rendered clips attach to Content Studio drafts as assets and never auto-publish.
 
+### Live voice (optional)
+
+The live overlay is silent by default. Enable a local, offline text-to-speech
+engine with `ZEUS_LIVE_TTS`: `flite` (FFmpeg built with libflite),
+`espeak`, or `espeak-ng`. Explicit voice selection requires the local binary.
+No external speech service or API key is needed. For example:
+
+```bash
+export ZEUS_LIVE_TTS=flite
+python -m zeus.dashboard_server
+```
+
+Open `/live` in the browser or OBS browser source. With a queued turn, the
+overlay plays the generated WAV once and shows the talking GIF for the measured
+speech duration plus a polling allowance. If browser autoplay is blocked, click
+**Enable voice** while a reply is talking. In OBS, enable browser-source audio
+in the mixer and verify sound on a local recording before broadcasting. Audio
+synthesis errors keep the caption visible and are exposed in the live state
+without printing model text or raw subprocess errors. Only the latest WAV is
+held in memory; it is replaced on the next reply or cleared on stop.
+Unset `ZEUS_LIVE_TTS` to disable voice.
+
+### Private rehearsal, without a platform account
+
+Run the server without a TikTok username (unset `ZEUS_TIKTOK_USERNAME`).
+Use `--go-live` for automatic local pacing, or start without it and manually
+advance each turn. Neither mode broadcasts video. With the overlay open,
+inject a synthetic viewer message:
+
+```bash
+curl -X POST http://127.0.0.1:8765/api/live/comment \
+  -H 'Content-Type: application/json' \
+  -d '{"display_name":"Rehearsal","text":"What should we build tonight?"}'
+```
+
+With manual pacing, POST `/api/live/next` twice, waiting between calls to
+observe thinking, talking, and idle. With automatic pacing, wait for the runner.
+Check that `/api/live/state` has no sidecar running, the GIF changes for each
+state, the reply is not a fallback, and voice (if enabled) is audible.
+Stop the local runner with `POST /api/live/stop` or Ctrl+C.
+This verifies the local host only, not TikTok credentials, OBS output to a
+real stream, platform integration, or persistent hosting.
+
 Connecting YouTube Live & TikTok LIVE
 
 The chat bridge in `src/zeus/chat_bridge.py` normalizes platform events into `LiveShowEngine` comments. Tests stay offline by injecting a transport callable. Runtime credentials come only from environment variables.
@@ -131,7 +174,7 @@ python -m zeus.chat_bridge --video-id YOUR_VIDEO_ID --max-iterations 3
 
 You can pass `--live-chat-id` instead of `--video-id`. The adapter sends the API key in the `X-Goog-Api-Key` header and never writes it into request URLs or error text.
 
-TikTok LIVE uses a local sidecar that POSTs events to the dashboard. The optional `TikTokLive` package is installed only by the operator; it is not a Zeus runtime dependency.
+TikTok LIVE uses a local sidecar that POSTs events to the dashboard. TikTokLive 7-style event IDs and timestamps are preserved, and in-progress gift streaks are skipped. The optional `TikTokLive` package is installed only by the operator; it is not a Zeus runtime dependency.
 
 One-command Go-Live with automatic TikTok comment and gift forwarding:
 

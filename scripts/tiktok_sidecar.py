@@ -86,6 +86,42 @@ def _attr(source: object, *names: str) -> object:
     return None
 
 
+def _event_id(event: object) -> str:
+    """Prefer stable platform IDs, including TikTokLive 7 common.msg_id integers."""
+    common = _attr(event, "common", "common_message_data")
+    for value in (
+        _attr(event, "msg_id", "msgId", "message_id", "id"),
+        _attr(common, "msg_id", "msgId", "message_id"),
+    ):
+        if isinstance(value, str) and value.strip() and value.strip() != "0":
+            return value.strip()
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            return str(value)
+    return ""
+
+
+def _event_timestamp(event: object) -> float | None:
+    """Normalize current and legacy event timestamps to epoch seconds."""
+    common = _attr(event, "common", "common_message_data")
+    for value in (
+        _attr(event, "timestamp", "create_time", "createTime"),
+        _attr(common, "create_time", "createTime", "timestamp"),
+    ):
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            number = float(value)
+            if math.isfinite(number) and number > 0:
+                return number / 1000.0 if number >= 100_000_000_000 else number
+    return None
+
+
+def _event_subscriber(event: object, user: object) -> bool:
+    return bool(
+        _attr(event, "is_subscriber", "isSubscriber") is True
+        or _attr(event, "user_is_super_fan") is True
+        or _attr(user, "is_subscriber", "isSubscriber") is True
+    )
+
+
 def build_comment_payload(
     *,
     comment: str,
@@ -284,6 +320,7 @@ def comment_payload_from_event(event: object, *, clock: Clock | None = None) -> 
     unique_id = _first_text(
         _attr(event, "unique_id", "uniqueId"),
         _attr(user, "unique_id", "uniqueId", "username") if user is not None else None,
+        _attr(user, "display_id", "displayId"),
     )
     nickname = _first_text(
         _attr(event, "nickname", "nick_name"),
@@ -294,17 +331,11 @@ def comment_payload_from_event(event: object, *, clock: Clock | None = None) -> 
         _attr(event, "comment", "content", "text", "message"),
     )
     msg_id = _first_text(
-        _attr(event, "msg_id", "msgId", "message_id", "id"),
+        _event_id(event),
         f"tiktok-comment-{unique_id}-{int((clock or time.time)() * 1000)}",
     )
-    timestamp_raw = _attr(event, "timestamp", "create_time", "createTime")
-    timestamp = None
-    if isinstance(timestamp_raw, (int, float)) and not isinstance(timestamp_raw, bool):
-        timestamp = float(timestamp_raw)
-    is_subscriber = bool(
-        _attr(event, "is_subscriber", "isSubscriber") is True
-        or (user is not None and _attr(user, "is_subscriber", "isSubscriber") is True)
-    )
+    timestamp = _event_timestamp(event)
+    is_subscriber = _event_subscriber(event, user)
     return build_comment_payload(
         comment=comment,
         unique_id=unique_id,
@@ -322,12 +353,15 @@ def gift_payload_from_event(event: object, *, clock: Clock | None = None) -> dic
     gift = _attr(event, "gift", "gift_details")
     if gift is not None and _attr(gift, "streakable") is True:
         streakable = True
-    if streakable and repeat_end is False:
+    if _attr(event, "streaking") is True:
+        return None
+    if streakable and repeat_end in (False, 0):
         return None
     user = _attr(event, "user", "user_info", "author")
     unique_id = _first_text(
         _attr(event, "unique_id", "uniqueId"),
         _attr(user, "unique_id", "uniqueId", "username") if user is not None else None,
+        _attr(user, "display_id", "displayId"),
     )
     nickname = _first_text(
         _attr(event, "nickname", "nick_name"),
@@ -350,17 +384,11 @@ def gift_payload_from_event(event: object, *, clock: Clock | None = None) -> dic
         default=1,
     )
     msg_id = _first_text(
-        _attr(event, "msg_id", "msgId", "message_id", "id"),
+        _event_id(event),
         f"tiktok-gift-{unique_id}-{int((clock or time.time)() * 1000)}-{gift_name}",
     )
-    timestamp_raw = _attr(event, "timestamp", "create_time", "createTime")
-    timestamp = None
-    if isinstance(timestamp_raw, (int, float)) and not isinstance(timestamp_raw, bool):
-        timestamp = float(timestamp_raw)
-    is_subscriber = bool(
-        _attr(event, "is_subscriber", "isSubscriber") is True
-        or (user is not None and _attr(user, "is_subscriber", "isSubscriber") is True)
-    )
+    timestamp = _event_timestamp(event)
+    is_subscriber = _event_subscriber(event, user)
     comment = _first_text(_attr(event, "comment", "describe", "text"))
     return build_gift_payload(
         unique_id=unique_id,

@@ -604,3 +604,27 @@ def test_ingest_result_and_engine_clock_validation() -> None:
     quiet._clock = lambda: True  # type: ignore[method-assign]
     with pytest.raises(TypeError, match="clock"):
         quiet.ingest_comment(make_comment(comment_id="c-002", text="I want to die"))
+
+
+def test_generated_blocked_reply_is_replaced_before_speech_or_display() -> None:
+    engine, _, _, log = make_engine(responses="You should kill yourself.")
+    engine.ingest_comment(make_comment(text="How are you doing?"))
+    turn = engine.next_turn()
+    assert turn is not None
+    assert turn.is_canned
+    assert turn.reply_text == "Fallback line one."
+    assert log.get_events_by_type(LIVE_TURN_FALLBACK)
+
+
+def test_long_echo_is_replaced_with_fallback_but_short_greeting_is_allowed() -> None:
+    question = "What small game should we build tonight?"
+    engine, _, _, _ = make_engine(responses=question)
+    engine.ingest_comment(make_comment(text=question))
+    turn = engine.next_turn()
+    assert turn is not None and turn.is_canned
+    assert turn.reply_text == "Fallback line one."
+    greeting, _, _, _ = make_engine(responses="Hello")
+    greeting.ingest_comment(make_comment(text="Hello"))
+    turn = greeting.next_turn()
+    assert turn is not None and not turn.is_canned
+    assert turn.reply_text == "Hello"
