@@ -23,6 +23,7 @@ from zeus.dashboard_service import (
     DashboardValidationError,
     create_demo_dashboard_service,
 )
+from zeus.live_speech import LiveSpeechConfigError, live_speech_from_env
 from zeus.llm_interface import LLMConfig, LLMConfigurationError
 from zeus.openai_compatible_provider import (
     OpenAICompatibleProvider,
@@ -307,6 +308,12 @@ def _make_handler(dashboard: DashboardServer) -> type[BaseHTTPRequestHandler]:
                 self._require_method(method, "GET")
                 self._send_json(200, self._read(dashboard.service.get_live_state))
                 return
+            if path.startswith("/api/live/audio/"):
+                self._require_method(method, "GET")
+                filename = path.removeprefix("/api/live/audio/")
+                audio_body = dashboard.service.read_live_audio(filename)
+                self._send_audio(audio_body)
+                return
             if path == "/api/live/comment":
                 self._require_method(method, "POST")
                 body = self._read_json_body()
@@ -477,6 +484,15 @@ def _make_handler(dashboard: DashboardServer) -> type[BaseHTTPRequestHandler]:
             self.end_headers()
             self.wfile.write(body)
 
+        def _send_audio(self, body: bytes) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/wav")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(body)
+
         def _send_html(self, body: bytes) -> None:
             self.send_response(200)
             self.send_header("Content-Type", INDEX_CONTENT_TYPE)
@@ -609,12 +625,13 @@ def create_dashboard_service_from_env(
 ) -> DashboardService:
     """Select a configured live model; never silently fall back after explicit selection."""
     source = os.environ if environ is None else environ
+    speech = live_speech_from_env(source)
     selection = source.get("ZEUS_LLM_PROVIDER", "mock").strip().lower()
     model = source.get("ZEUS_LLM_MODEL")
     if selection == "mock":
         if model is not None:
             raise LLMConfigurationError("ZEUS_LLM_MODEL requires a real ZEUS_LLM_PROVIDER")
-        return create_demo_dashboard_service()
+        return create_demo_dashboard_service(live_speech=speech)
 
     presets = {
         "github-models": create_github_models_config,
@@ -639,7 +656,9 @@ def create_dashboard_service_from_env(
         model_name=adapter_config.default_model,
         max_response_chars=2_000,
     )
-    return create_demo_dashboard_service(live_provider=provider, live_config=config)
+    return create_demo_dashboard_service(
+        live_provider=provider, live_config=config, live_speech=speech
+    )
 
 
 def main(
@@ -686,3 +705,5 @@ if __name__ == "__main__":
         main(argv=sys.argv[1:])
     except LLMConfigurationError as exc:
         raise SystemExit(f"Zeus LLM configuration: {exc}") from None
+    except LiveSpeechConfigError as exc:
+        raise SystemExit(f"Zeus voice configuration: {exc}") from None

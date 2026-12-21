@@ -33,6 +33,7 @@ from zeus.live_runner import (
     LiveShowRunner,
     normalize_tiktok_username,
 )
+from zeus.live_speech import LiveSpeech
 from zeus.llm_interface import LLMClient, LLMConfig, LLMConfigurationError, LLMProvider
 from zeus.mock_provider import MockProvider
 from zeus.task import Task, TaskStatus
@@ -318,6 +319,7 @@ class DashboardService:
         tiktok_adapter: TikTokLiveAdapter | None = None,
         live_runner: LiveShowRunner | None = None,
         live_runner_config: LiveRunnerConfig | None = None,
+        live_speech: LiveSpeech | None = None,
     ) -> None:
         if not isinstance(approval_manager, ApprovalManager):
             raise TypeError("approval_manager must be an ApprovalManager")
@@ -352,6 +354,11 @@ class DashboardService:
         self.event_log = event_log if event_log is not None else EventLog()
         self.config = config if config is not None else Config()
         self.llm_config = llm_config
+        if live_speech is not None and not isinstance(live_speech, LiveSpeech):
+            raise TypeError("live_speech must be a LiveSpeech or None")
+        if live_speech is not None and live_runner is not None:
+            raise ValueError("live_speech requires the service-managed runner")
+        self.live_speech = live_speech
         self.live_engine = live_engine
         self.live_gif_paths = _normalize_gif_paths(live_gif_paths)
         self.chat_bridge: ChatBridge | None
@@ -376,6 +383,7 @@ class DashboardService:
                 live_engine,
                 live_runner_config,
                 event_log=self.event_log,
+                prepare_speech=self.live_speech.prepare if self.live_speech else None,
             )
         else:
             self.live_runner = None
@@ -724,7 +732,7 @@ class DashboardService:
             animation = str(runner_status["animation_state"])
         if animation not in LIVE_ANIMATION_STATES:
             animation = "idle"
-        return {
+        state = {
             "enabled": True,
             "animation_state": animation,
             "turn": _serialize_host_turn(last_turn),
@@ -734,6 +742,18 @@ class DashboardService:
             "is_live": bool(runner_status["is_live"]),
             "sidecar_running": bool(runner_status["sidecar_running"]),
         }
+        if self.live_speech is not None:
+            state["speech"] = self.live_speech.state(
+                last_turn.turn_id if last_turn is not None and animation == "talking" else None
+            )
+        return state
+
+    def read_live_audio(self, filename: str) -> bytes:
+        """Read the current speech clip by exact generated name, never a path."""
+        data = self.live_speech.wav(filename) if self.live_speech else None
+        if data is None:
+            raise DashboardNotFoundError("speech clip not found")
+        return data
 
     def ingest_live_comment(
         self,
@@ -772,6 +792,8 @@ class DashboardService:
         if not self._runner_is_live():
             if result.moderation.action == "crisis_help" and result.turn is not None:
                 self._live_animation_state = "talking"
+                if self.live_speech is not None:
+                    self.live_speech.prepare(result.turn)
             elif result.queued:
                 self._live_animation_state = "thinking"
         payload = {
@@ -801,6 +823,8 @@ class DashboardService:
             }
         if not self._runner_is_live():
             self._live_animation_state = turn.animation_state
+            if self.live_speech is not None:
+                self.live_speech.prepare(turn)
         return {
             "advanced": True,
             "turn": _serialize_host_turn(turn),
@@ -902,7 +926,11 @@ class DashboardService:
                 "tiktok_username": None,
                 "last_error": None,
             }
-        return runner.stop_live()
+        status = runner.stop_live()
+        if self.live_speech is not None:
+            self.live_speech.clear()
+        self._live_animation_state = "idle"
+        return status
 
     def get_runner_status(self) -> dict[str, Any]:
         """Return go-live runner status without exposing secrets."""
@@ -960,6 +988,7 @@ class DashboardService:
             engine,
             config,
             event_log=self.event_log,
+            prepare_speech=self.live_speech.prepare if self.live_speech else None,
         )
 
     def _runner_is_live(self) -> bool:
@@ -1003,6 +1032,7 @@ def create_demo_dashboard_service(
     *,
     live_provider: LLMProvider | None = None,
     live_config: LLMConfig | None = None,
+    live_speech: LiveSpeech | None = None,
 ) -> DashboardService:
     """Build the sample dashboard, optionally using an explicit live provider."""
     if (live_provider is None) != (live_config is None):
@@ -1059,6 +1089,7 @@ def create_demo_dashboard_service(
         config=Config(),
         llm_config=live_config,
         live_engine=live_engine,
+        live_speech=live_speech,
     )
 
     awaiting_dev = Task(

@@ -122,11 +122,22 @@
       letter-spacing: 0.04em;
     }
     .pill strong { color: var(--gold); }
-    .comment-card {
+    .overlay-copy {
       position: absolute;
       left: 16px;
       right: 16px;
-      bottom: 118px;
+      bottom: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      max-height: 46%;
+      overflow: auto;
+      scrollbar-width: none;
+    }
+    .overlay-copy::-webkit-scrollbar { display: none; }
+    .comment-card {
+      flex: 0 0 auto;
+      overflow-wrap: anywhere;
       background: var(--card);
       border: 1px solid var(--line);
       border-radius: 16px;
@@ -153,11 +164,9 @@
       color: var(--text);
     }
     .ticker {
-      position: absolute;
-      left: 16px;
-      right: 16px;
-      bottom: 18px;
+      flex: 0 0 auto;
       min-height: 84px;
+      overflow-wrap: anywhere;
       background: rgba(7, 11, 20, 0.92);
       border: 1px solid #3a2d12;
       border-radius: 16px;
@@ -173,6 +182,14 @@
       margin-top: 6px;
       font-size: 1.05rem;
       line-height: 1.35;
+    }
+    @media (orientation: landscape) {
+      .host-wrap { top: 50%; left: 28%; width: 38%; }
+      .overlay-copy {
+        top: 92px;
+        left: 51%;
+        max-height: none;
+      }
     }
     .controls {
       position: absolute;
@@ -208,6 +225,8 @@
       </div>
       <div class="controls">
         <button type="button" id="scan-toggle">Scanlines</button>
+        <button type="button" id="speech-enable" hidden>Enable voice</button>
+        <audio id="host-speech" preload="auto"></audio>
       </div>
       <div class="host-wrap">
         <img class="host-gif" id="gif-idle" alt="">
@@ -223,6 +242,7 @@
           </svg>
         </div>
       </div>
+      <div class="overlay-copy">
       <div class="comment-card">
         <div class="who">
           <span id="viewer-name">Waiting for chat</span>
@@ -233,6 +253,7 @@
       <div class="ticker">
         <div class="label">Host reply</div>
         <div class="reply" id="reply-text">Welcome to the Zeus live overlay.</div>
+      </div>
       </div>
       <div class="crt" id="crt"></div>
     </div>
@@ -247,6 +268,13 @@
       var replyText = document.getElementById("reply-text");
       var giftBadge = document.getElementById("gift-badge");
       var fallback = document.getElementById("fallback-face");
+      var speechAudio = document.getElementById("host-speech");
+      var speechEnable = document.getElementById("speech-enable");
+      var activeSpeechUrl = null;
+      var lastSpeechUrl = null;
+      var lastPlayedUrl = null;
+      var playbackBlocked = false;
+      var playbackPending = false;
       var gifs = {
         idle: document.getElementById("gif-idle"),
         talking: document.getElementById("gif-talking"),
@@ -261,11 +289,13 @@
         thinking: params.get("thinking_gif")
       };
       var demoTurns = [
+        { name: "Zeus", question: "Waiting for chat.", reply: "Ready when you are.", gift: 0, state: "idle" },
         { name: "Ada", question: "What should we build tonight?", reply: "Let us keep it kind, curious, and live.", gift: 0, state: "talking" },
         { name: "Bo", question: "Can you shout out the chat?", reply: "Shout out to everyone hanging out with Zeus.", gift: 25, state: "talking" },
         { name: "Cy", question: "Need a thinking beat.", reply: "Give me a second to line up the next answer.", gift: 0, state: "thinking" }
       ];
       var demoIndex = 0;
+      var pollInFlight = false;
 
       document.getElementById("scan-toggle").addEventListener("click", function () {
         crt.classList.toggle("off");
@@ -333,10 +363,65 @@
           };
           gifs[key].onerror = function () {
             loaded[key] = false;
-            showState("idle");
+            showState(stage.className.indexOf("state-talking") >= 0 ? "talking" : (stage.className.indexOf("state-thinking") >= 0 ? "thinking" : "idle"));
           };
           gifs[key].src = src;
         });
+      }
+
+      function playSpeech() {
+        if (!activeSpeechUrl || lastPlayedUrl === activeSpeechUrl || playbackPending) {
+          return;
+        }
+        var url = activeSpeechUrl;
+        playbackPending = true;
+        speechAudio.src = url;
+        speechAudio.play().then(function () {
+          playbackPending = false;
+          if (activeSpeechUrl !== url) {
+            speechAudio.pause();
+            return;
+          }
+          lastPlayedUrl = url;
+          playbackBlocked = false;
+          speechEnable.hidden = true;
+        }).catch(function () {
+          playbackPending = false;
+          if (activeSpeechUrl === url) {
+            playbackBlocked = true;
+            speechEnable.hidden = false;
+          }
+        });
+      }
+
+      speechEnable.addEventListener("click", function () {
+        playbackBlocked = false;
+        playSpeech();
+      });
+
+      function renderSpeech(state, speech, turn) {
+        var candidate = speech && speech.audio_url;
+        var expected = turn && ("/api/live/audio/" + turn.turn_id + ".wav");
+        var valid = typeof candidate === "string" &&
+          /^\/api\/live\/audio\/turn-[0-9]+\.wav$/.test(candidate) && candidate === expected;
+        activeSpeechUrl = state === "talking" && valid ? candidate : null;
+        if (!activeSpeechUrl) {
+          speechAudio.pause();
+          speechEnable.hidden = true;
+          if (!speech || !speech.enabled) {
+            lastPlayedUrl = null;
+            lastSpeechUrl = null;
+          }
+          return;
+        }
+        if (activeSpeechUrl !== lastSpeechUrl) {
+          speechAudio.pause();
+          lastSpeechUrl = activeSpeechUrl;
+        }
+        speechEnable.hidden = !playbackBlocked;
+        if (!playbackBlocked) {
+          playSpeech();
+        }
       }
 
       function renderState(payload) {
@@ -344,6 +429,7 @@
         var turn = payload && payload.turn ? payload.turn : null;
         applyGifPaths(payload && payload.gif_paths);
         showState(state);
+        renderSpeech(state, payload && payload.speech, turn);
         setText(queuePill, "Queue " + String(payload && payload.queue_length ? payload.queue_length : 0));
         if (!turn) {
           setText(viewerName, "Waiting for chat");
@@ -369,7 +455,7 @@
         renderState({
           animation_state: turn.state,
           queue_length: 1,
-          gif_paths: {},
+          gif_paths: { idle: "/assets/idle.gif", talking: "/assets/talking.gif", thinking: "/assets/thinking.gif" },
           turn: {
             display_name: turn.name,
             question: turn.question,
@@ -385,11 +471,20 @@
           renderDemo();
           return;
         }
+        if (pollInFlight) {
+          return;
+        }
+        pollInFlight = true;
         fetch("/api/live/state", { headers: { "Accept": "application/json" } })
-          .then(function (response) { return response.json(); })
+          .then(function (response) {
+            if (!response.ok) { throw new Error("state request failed"); }
+            return response.json();
+          })
           .then(renderState)
           .catch(function () {
             setText(replyText, "Live overlay is waiting for the local dashboard server.");
+          }).finally(function () {
+            pollInFlight = false;
           });
       }
 

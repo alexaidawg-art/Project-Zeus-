@@ -19,6 +19,7 @@ from zeus.llm_interface import require_event_log
 
 Clock = Callable[[], float]
 DecideShouldRespond = Callable[[int, LiveShowEngine], bool]
+PrepareSpeech = Callable[[HostTurn], float | None]
 
 LIVE_SHOW_STARTED = "live_show_started"
 LIVE_SHOW_STOPPED = "live_show_stopped"
@@ -260,6 +261,7 @@ class LiveShowRunner:
         decide_should_respond: DecideShouldRespond | None = None,
         sidecar_launcher: SidecarLauncher | None = None,
         sidecar_script: Path | str | None = None,
+        prepare_speech: PrepareSpeech | None = None,
     ) -> None:
         if not isinstance(engine, LiveShowEngine):
             raise TypeError("engine must be a LiveShowEngine")
@@ -274,6 +276,9 @@ class LiveShowRunner:
             )
         if sidecar_launcher is not None and not callable(sidecar_launcher):
             raise LiveRunnerValidationError("sidecar_launcher must be callable or None")
+        if prepare_speech is not None and not callable(prepare_speech):
+            raise LiveRunnerValidationError("prepare_speech must be callable or None")
+        self._prepare_speech = prepare_speech
         self._engine = engine
         self._config = resolved
         self._event_log = require_event_log(event_log)
@@ -396,7 +401,7 @@ class LiveShowRunner:
             if self._phase == "talking":
                 return self._step_talking_locked(timestamp)
             if self._phase == "thinking":
-                return self._step_thinking_locked(timestamp)
+                return self._step_thinking_locked(timestamp, refresh_clock=now is None)
             return self._step_idle_locked(timestamp)
 
     def status(self) -> dict[str, Any]:
@@ -440,7 +445,7 @@ class LiveShowRunner:
         self._animation_state = "thinking"
         return None
 
-    def _step_thinking_locked(self, now: float) -> HostTurn | None:
+    def _step_thinking_locked(self, now: float, *, refresh_clock: bool) -> HostTurn | None:
         self._animation_state = "thinking"
         try:
             turn = self._engine.next_turn()
@@ -458,12 +463,24 @@ class LiveShowRunner:
             words_per_second=self._config.words_per_second,
             max_talking_seconds=self._config.max_talking_seconds,
         )
+        self._last_error = None
+        if self._prepare_speech is not None:
+            try:
+                speech_duration = self._prepare_speech(turn)
+                if speech_duration is not None:
+                    # Allow one overlay poll before the measured clip ends.
+                    duration = max(duration, min(46.0, speech_duration + 1.0))
+            except Exception as exc:  # noqa: BLE001
+                self._last_error = exc.__class__.__name__
+        # Model inference and synthesis can take longer than the poll interval.
+        # Start the speaking window after they finish, not before they start.
+        if refresh_clock:
+            now = max(now, self._resolve_now(None))
         self._pending_turn = turn
         self._turns_completed += 1
         self._phase = "talking"
         self._animation_state = "talking"
         self._talking_until = now + duration
-        self._last_error = None
         return turn
 
     def _step_talking_locked(self, now: float) -> HostTurn | None:

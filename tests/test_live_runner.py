@@ -1083,3 +1083,36 @@ def test_http_go_live_empty_body_and_stop_with_payload(
     status, method = request_json(live_server, "/api/live/go-live", method="GET")
     assert status == 405
     assert method["error"] == "method not allowed"
+
+
+def test_current_tiktok_event_common_id_timestamp_and_integer_repeat_end() -> None:
+    sidecar = load_sidecar()
+    event = {
+        "common": {"msg_id": 123456789012345, "create_time": 1797822602000},
+        "content": "Hello Zeus",
+        "user": {"display_id": "rehearsal", "nickname": "Rehearsal"},
+        "user_is_super_fan": True,
+    }
+    payload = sidecar.comment_payload_from_event(event, clock=lambda: 100.0)
+    assert payload["msgId"] == "123456789012345"
+    assert payload["timestamp"] == 1797822602.0
+    assert payload["user"]["uniqueId"] == "rehearsal"
+    assert payload["isSubscriber"] is True
+    assert sidecar.comment_payload_from_event(event, clock=lambda: 200.0) == payload
+
+    gift = {
+        "common": {"msg_id": 123456789012346, "create_time": 1797822602},
+        "gift": {"name": "Rose", "diamond_count": 1, "streakable": True},
+        "repeat_end": 0,
+        "repeat_count": 3,
+        "user": event["user"],
+    }
+    assert sidecar.gift_payload_from_event(gift) is None
+    gift["repeat_end"] = 1
+    finished = sidecar.gift_payload_from_event(gift)
+    assert finished is not None
+    assert finished["msgId"] == "123456789012346"
+    assert finished["repeatCount"] == 3
+    assert finished["timestamp"] == 1797822602.0
+    gift["streaking"] = True
+    assert sidecar.gift_payload_from_event(gift) is None
