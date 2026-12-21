@@ -7,7 +7,8 @@ import json
 import os
 import sys
 import threading
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,14 @@ from zeus.dashboard_service import (
     DashboardService,
     DashboardValidationError,
     create_demo_dashboard_service,
+)
+from zeus.llm_interface import LLMConfig, LLMConfigurationError
+from zeus.openai_compatible_provider import (
+    OpenAICompatibleProvider,
+    create_github_models_config,
+    create_groq_config,
+    create_ollama_config,
+    create_openrouter_config,
 )
 
 DEFAULT_HOST = "127.0.0.1"
@@ -595,6 +604,44 @@ def _env_tiktok_username() -> str | None:
     return None
 
 
+def create_dashboard_service_from_env(
+    environ: Mapping[str, str] | None = None,
+) -> DashboardService:
+    """Select a configured live model; never silently fall back after explicit selection."""
+    source = os.environ if environ is None else environ
+    selection = source.get("ZEUS_LLM_PROVIDER", "mock").strip().lower()
+    model = source.get("ZEUS_LLM_MODEL")
+    if selection == "mock":
+        if model is not None:
+            raise LLMConfigurationError("ZEUS_LLM_MODEL requires a real ZEUS_LLM_PROVIDER")
+        return create_demo_dashboard_service()
+
+    presets = {
+        "github-models": create_github_models_config,
+        "groq": create_groq_config,
+        "ollama": create_ollama_config,
+        "openrouter": create_openrouter_config,
+    }
+    if selection not in presets:
+        raise LLMConfigurationError(
+            "ZEUS_LLM_PROVIDER must be mock, github-models, groq, ollama, or openrouter"
+        )
+    adapter_config = presets[selection]()
+    if model is not None:
+        adapter_config = replace(adapter_config, default_model=model)
+    provider = OpenAICompatibleProvider(adapter_config, environ=source)
+    if not provider.is_available():
+        raise LLMConfigurationError(
+            f"{selection} requires a non-empty {adapter_config.api_key_env_var}"
+        )
+    config = LLMConfig(
+        provider_name=adapter_config.provider_name,
+        model_name=adapter_config.default_model,
+        max_response_chars=2_000,
+    )
+    return create_demo_dashboard_service(live_provider=provider, live_config=config)
+
+
 def main(
     host: str = DEFAULT_HOST,
     port: int = DEFAULT_PORT,
@@ -603,7 +650,7 @@ def main(
     go_live: bool = False,
     tiktok_user: str | None = None,
 ) -> None:
-    """Run the demo dashboard server until interrupted."""
+    """Run the dashboard with the configured live provider until interrupted."""
     resolved_host = host
     resolved_port = port
     resolved_go_live = go_live
@@ -615,7 +662,7 @@ def main(
         resolved_go_live = bool(args.go_live)
         if args.tiktok_user:
             resolved_user = args.tiktok_user
-    service = create_demo_dashboard_service()
+    service = create_dashboard_service_from_env()
     if resolved_user:
         service.configure_live_runner(tiktok_username=resolved_user)
     server = DashboardServer(service, host=resolved_host, port=resolved_port)
@@ -635,4 +682,7 @@ def main(
 
 
 if __name__ == "__main__":
-    main(argv=sys.argv[1:])
+    try:
+        main(argv=sys.argv[1:])
+    except LLMConfigurationError as exc:
+        raise SystemExit(f"Zeus LLM configuration: {exc}") from None

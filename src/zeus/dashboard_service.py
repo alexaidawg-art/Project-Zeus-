@@ -33,7 +33,7 @@ from zeus.live_runner import (
     LiveShowRunner,
     normalize_tiktok_username,
 )
-from zeus.llm_interface import LLMClient, LLMConfig
+from zeus.llm_interface import LLMClient, LLMConfig, LLMConfigurationError, LLMProvider
 from zeus.mock_provider import MockProvider
 from zeus.task import Task, TaskStatus
 from zeus.task_events import submit_task
@@ -999,8 +999,14 @@ def _demo_echo_handler(task: Task) -> dict[str, Any]:
     }
 
 
-def create_demo_dashboard_service() -> DashboardService:
-    """Build an offline Zeus and Merchant control center with sample state."""
+def create_demo_dashboard_service(
+    *,
+    live_provider: LLMProvider | None = None,
+    live_config: LLMConfig | None = None,
+) -> DashboardService:
+    """Build the sample dashboard, optionally using an explicit live provider."""
+    if (live_provider is None) != (live_config is None):
+        raise LLMConfigurationError("live_provider and live_config must be supplied together")
     event_log = EventLog()
     approval_manager = ApprovalManager(event_log=event_log)
     task_queue = TaskQueue(event_log=event_log)
@@ -1014,22 +1020,25 @@ def create_demo_dashboard_service() -> DashboardService:
 
     zeus = create_zeus_agent()
     merchant = create_merchant_agent()
-    live_provider = MockProvider(
-        "mock",
-        model_name="mock-offline",
-        responses=(
-            "Welcome in. Ask me anything about the show.",
-            "Glad you are here. Keep the questions coming.",
-            "I hear you. Let us keep this live and kind.",
-        ),
-    )
-    live_client = LLMClient(
-        LLMConfig(
+    if live_provider is None:
+        live_provider = MockProvider(
+            "mock",
+            model_name="mock-offline",
+            responses=(
+                "Welcome in. Ask me anything about the show.",
+                "Glad you are here. Keep the questions coming.",
+                "I hear you. Let us keep this live and kind.",
+            ),
+        )
+    if live_config is None:
+        live_config = LLMConfig(
             provider_name="mock",
             model_name="mock-offline",
             max_prompt_chars=8_000,
             max_response_chars=2_000,
-        ),
+        )
+    live_client = LLMClient(
+        live_config,
         provider=live_provider,
         event_log=event_log,
     )
@@ -1048,7 +1057,7 @@ def create_demo_dashboard_service() -> DashboardService:
         event_log=event_log,
         agents=(zeus, merchant),
         config=Config(),
-        llm_config=LLMConfig(provider_name="mock", model_name="mock-offline"),
+        llm_config=live_config,
         live_engine=live_engine,
     )
 
