@@ -90,7 +90,31 @@ python -m zeus.dashboard_server
 
 Then open `http://127.0.0.1:8765/live` as a browser source. Add `?demo=1` for a local preview that does not need chat ingest. The overlay polls `/api/live/state`. Comments can be posted to `/api/live/comment`, and `/api/live/next` advances one moderated host turn.
 
-The demo server uses the offline `MockProvider`. For a real model, set `GITHUB_TOKEN` and use the GitHub Models preset, or run local Ollama at `http://127.0.0.1:11434/v1`. Credentials stay in environment variables.
+The dashboard defaults to the offline `MockProvider`. To enable a real live-host
+model explicitly, set `ZEUS_LLM_PROVIDER` before starting the dashboard (including
+when using `--go-live`). Available presets:
+
+| Provider | Required environment credential | Default model |
+| --- | --- | --- |
+| `github-models` | `GITHUB_TOKEN` | `openai/gpt-4o-mini` |
+| `groq` | `ZEUS_LLM_API_KEY` | `llama-3.1-8b-instant` |
+| `openrouter` | `ZEUS_LLM_API_KEY` | `openai/gpt-4o-mini` |
+| `ollama` | None; running local Ollama | `llama3.2` |
+
+Set `ZEUS_LLM_MODEL` to override the preset model if needed. For example, with a
+locally installed Ollama model and running Ollama server:
+
+```bash
+export ZEUS_LLM_PROVIDER=ollama
+export ZEUS_LLM_MODEL=llama3.2
+python -m zeus.dashboard_server
+```
+
+Invalid provider or missing required credential stops startup rather than falling
+back to mock replies. Startup checks configuration, not live endpoint availability.
+Keep credentials in environment variables, never in source. Hosted providers
+may incur usage charges and receive the live-host prompt; choose them explicitly.
+Unset both `ZEUS_LLM_PROVIDER` and `ZEUS_LLM_MODEL` to restore the offline demo.
 
 `VideoStudio` can render a 9:16 clip from a script with `MockTTSProvider` at $0. Optional local TTS uses `espeak-ng` or `piper`. `ffmpeg` is required only for the final MP4 encode. Rendered clips attach to Content Studio drafts as assets and never auto-publish.
 
