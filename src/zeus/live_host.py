@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from zeus.event_log import EventLog
+from zeus.live_program import LiveProgram
 from zeus.llm_interface import LLMClient, LLMError, require_event_log
 
 Clock = Callable[[], float]
@@ -20,6 +21,16 @@ LIVE_COMMENT_DROPPED = "live_comment_dropped"
 LIVE_TURN_ANSWERED = "live_turn_answered"
 LIVE_TURN_FALLBACK = "live_turn_fallback"
 LIVE_CRISIS_ROUTED = "live_crisis_routed"
+LIVE_TOPIC_PRESENTED = "live_topic_presented"
+TOPIC_WORD_COUNT = 55
+HOST_CONDUCT = (
+    "Be a passionate, welcoming teacher: curious, specific, and respectful. "
+    "Never mock, demean, threaten, or insult a guest, even if they are rude. "
+    "For mild rudeness, use gentle humor about yourself or the topic, then redirect. "
+    "Do not repeat slurs, threats, or graphic comments; calmly disengage instead. "
+    "Make no promises about gifts, prizes, or financial rewards. "
+    "Distinguish facts from speculation; admit uncertainty rather than invent facts."
+)
 
 DEFAULT_STALE_TTL_SECONDS = 180.0
 DEFAULT_FOLLOWUP_WINDOW_SECONDS = 25.0
@@ -391,7 +402,13 @@ class CommentModerator:
 
     def allows_generated_reply(self, reply: str) -> bool:
         """Reject known blocked phrases without mutating viewer moderation history."""
-        return not self._contains_blocked_term(normalize_moderation_text(reply))
+        normalized = normalize_moderation_text(reply)
+        direct_insult = re.search(
+            r"\b(?:you are|you re|youre|you) (?:an? )?"
+            r"(?:idiot|moron|loser|imbecile|stupid|worthless|pathetic|dumb)\b",
+            normalized,
+        )
+        return not self._contains_blocked_term(normalized) and direct_insult is None
 
     def _contains_crisis(self, normalized: str, raw_text: str) -> bool:
         haystacks = (normalized, normalize_moderation_text(raw_text.replace("-", " ")))
@@ -598,6 +615,7 @@ class LiveShowEngine:
         clock: Clock | None = None,
         event_log: EventLog | None = None,
         lifetime_answer_counts: Mapping[str, int] | None = None,
+        program: LiveProgram | None = None,
     ) -> None:
         if not isinstance(llm_client, LLMClient):
             raise TypeError("llm_client must be an LLMClient")
@@ -626,8 +644,12 @@ class LiveShowEngine:
                     "lifetime answer count",
                     minimum=0,
                 )
+        self._program = program
+        self._program_active = False
+        self._pending_crisis: HostTurn | None = None
         self._last_turn: HostTurn | None = None
         self._turn_index = 0
+        self._topic_turn_count = 0
         self._fallback_index = 0
         self._sanitized_by_comment: dict[str, str] = {}
 
@@ -642,7 +664,97 @@ class LiveShowEngine:
 
     def total_answered(self) -> int:
         """Return how many host turns have been produced this session."""
-        return self._turn_index
+        return self._turn_index - self._topic_turn_count
+
+    def start_program(self) -> None:
+        """Prepare the local day's lesson for a new show, if explicitly enabled."""
+        self._program_active = self._program is not None
+        self._pending_crisis = None
+        if self._program is not None:
+            self._program.start(self._read_clock())
+
+    def stop_program(self) -> None:
+        self._program_active = False
+        self._pending_crisis = None
+
+    @property
+    def program_active(self) -> bool:
+        return self._program_active
+
+    def has_pending_topic(self) -> bool:
+        return self._program_active and (
+            self._pending_crisis is not None
+            or (self._program is not None and self._program.has_point())
+        )
+
+    def next_show_turn(self) -> HostTurn | None:
+        """Finish a planned point, allow one chat turn, then resume the lesson."""
+        if self._pending_crisis is not None:
+            turn = self._pending_crisis
+            self._pending_crisis = None
+            self._last_turn = turn
+            return turn
+        program = self._program
+        if not self._program_active or program is None or not program.has_point():
+            return self.next_turn()
+        if program.comment_due:
+            program.comment_due = False
+            chat_turn = self.next_turn()
+            if chat_turn is not None:
+                return chat_turn
+        return self._next_topic_turn(program)
+
+    def _next_topic_turn(self, program: LiveProgram) -> HostTurn | None:
+        segment = program.next_point()
+        if segment is None:
+            return None
+        topic, index, fact = segment
+        self._turn_index += 1
+        self._topic_turn_count += 1
+        turn_id = f"turn-{self._turn_index:04d}"
+        prompt = (
+            f"{self._persona.system_prompt}\n{HOST_CONDUCT}\n"
+            f"Topic: {topic.title}\nPoint {index + 1} of {len(topic.points)}: {fact}\n"
+            "Speak to the audience directly in your own voice, as a passionate teacher. "
+            f"At most {TOPIC_WORD_COUNT} words. Use the supplied fact only; "
+            "no invented facts, figures, or sources. Finish this point before checking chat. "
+            "Never pretend a viewer said something. No role label.\nZeus:"
+        )
+        fallback = False
+        try:
+            response = self._llm_client.complete(
+                prompt[: self._llm_client.config.max_prompt_chars], turn_id
+            )
+            text = self._sanitize_reply(response.text, TOPIC_WORD_COUNT)
+            if self._llm_client.config.model_name == "mock-offline":
+                text = fact
+                fallback = True
+            if not text or not self._moderator.allows_generated_reply(text):
+                raise LLMError("unsafe or empty topic reply")
+        except LLMError:
+            text = fact
+            fallback = True
+        now = self._read_clock()
+        # Internal segment descriptor, not an ingested viewer or gift.
+        turn = HostTurn(
+            turn_id=turn_id,
+            comment=ViewerComment(turn_id, "zeus-program", "Topic of the day", topic.title, now),
+            reply_text=text,
+            target_words=TOPIC_WORD_COUNT,
+            animation_state="talking",
+            is_canned=fallback,
+            timestamp=now,
+            metadata={
+                "segment_type": "topic",
+                "topic": topic.title,
+                "point": index + 1,
+                "total_points": len(topic.points),
+                "fallback": fallback,
+            },
+        )
+        self._last_turn = turn
+        self._record(LIVE_TOPIC_PRESENTED, dict(turn.metadata))
+        return turn
 
     def session_answer_count(self, viewer_id: str) -> int:
         """Return how many times this session has answered ``viewer_id``."""
@@ -790,7 +902,12 @@ class LiveShowEngine:
                 "reason": moderation.reason,
             },
         )
-        self._last_turn = turn
+        if self._program_active:
+            # Crisis response has priority at the next speaking boundary. Never
+            # replace an in-progress lecture's subtitle or its audio with chat.
+            self._pending_crisis = turn
+        else:
+            self._last_turn = turn
         return turn
 
     def _build_prompt(
@@ -799,9 +916,20 @@ class LiveShowEngine:
         sanitized_text: str,
         target_words: int,
     ) -> str:
+        context = ""
+        if self._program_active and self._program is not None:
+            topic = self._program.topic
+            if topic is not None:
+                last_point = max(0, self._program.point_index - 1)
+                context = (
+                    f"Current show: {topic.title}. Recent point: {topic.points[last_point]}\n"
+                    "Answer briefly; resume the topic after this chat turn.\n"
+                )
         prompt = (
             f"{self._persona.system_prompt}\n"
             f"You are {self._persona.name}, a live-show host.\n"
+            f"{HOST_CONDUCT}\n"
+            f"{context}"
             f"Reply in at most {target_words} words.\n"
             "Answer the viewer directly with one useful, specific reply. "
             "Do not repeat the question, imitate another speaker, or add a role label.\n"

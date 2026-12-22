@@ -27,6 +27,7 @@ from zeus.live_host import (
     LiveShowEngine,
     ViewerComment,
 )
+from zeus.live_program import LiveProgram
 from zeus.live_runner import (
     LiveRunnerConfig,
     LiveRunnerValidationError,
@@ -262,7 +263,9 @@ def _serialize_host_turn(turn: HostTurn | None) -> dict[str, Any] | None:
     if not isinstance(sanitized, str):
         sanitized = comment.text
     gift_coins = comment.gift_coins
+    segment = {"segment_type": "topic"} if turn.metadata.get("segment_type") == "topic" else {}
     return {
+        **segment,
         "turn_id": turn.turn_id,
         "display_name": comment.display_name,
         "viewer_id": comment.viewer_id,
@@ -742,6 +745,8 @@ class DashboardService:
             "is_live": bool(runner_status["is_live"]),
             "sidecar_running": bool(runner_status["sidecar_running"]),
         }
+        if self.chat_bridge is not None and self.chat_bridge.config.platform == "tiktok":
+            state["community_points"] = self.chat_bridge.community_points
         if self.live_speech is not None:
             state["speech"] = self.live_speech.state(
                 last_turn.turn_id if last_turn is not None and animation == "talking" else None
@@ -812,6 +817,8 @@ class DashboardService:
     def advance_live_turn(self) -> dict[str, Any]:
         """Advance one live-show turn and return the resulting overlay state."""
         engine = self._require_live_engine()
+        if engine.program_active:
+            raise DashboardConflictError("let the program finish the current point")
         turn = engine.next_turn()
         if turn is None:
             if not self._runner_is_live():
@@ -1033,6 +1040,7 @@ def create_demo_dashboard_service(
     live_provider: LLMProvider | None = None,
     live_config: LLMConfig | None = None,
     live_speech: LiveSpeech | None = None,
+    live_program: LiveProgram | None = None,
 ) -> DashboardService:
     """Build the sample dashboard, optionally using an explicit live provider."""
     if (live_provider is None) != (live_config is None):
@@ -1079,6 +1087,7 @@ def create_demo_dashboard_service(
             system_prompt="Stay warm, brief, and safe.",
         ),
         event_log=event_log,
+        program=live_program,
     )
     service = DashboardService(
         approval_manager=approval_manager,

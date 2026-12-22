@@ -346,6 +346,7 @@ class LiveShowRunner:
                 self._talking_until = None
                 self._pending_turn = None
                 self._stop_event.clear()
+                self._engine.start_program()
                 self._start_sidecar_locked()
                 if start_thread:
                     self._start_thread_locked()
@@ -370,6 +371,7 @@ class LiveShowRunner:
         with self._lock:
             was_live = self._is_live
             self._is_live = False
+            self._engine.stop_program()
             self._phase = "idle"
             self._animation_state = "idle"
             self._talking_until = None
@@ -428,10 +430,11 @@ class LiveShowRunner:
         if not self._cooldown_elapsed_locked(now):
             return None
         queue_length = self._engine.queue_length()
-        if self._config.respond_only_when_queued and queue_length <= 0:
+        topic_pending = self._engine.has_pending_topic()
+        if self._config.respond_only_when_queued and queue_length <= 0 and not topic_pending:
             return None
         try:
-            should_respond = bool(
+            should_respond = topic_pending or bool(
                 self._decide_should_respond(queue_length, self._engine)
             )
         except Exception as exc:  # noqa: BLE001
@@ -439,7 +442,7 @@ class LiveShowRunner:
             return None
         if not should_respond:
             return None
-        if queue_length <= 0:
+        if queue_length <= 0 and not topic_pending:
             return None
         self._phase = "thinking"
         self._animation_state = "thinking"
@@ -448,7 +451,7 @@ class LiveShowRunner:
     def _step_thinking_locked(self, now: float, *, refresh_clock: bool) -> HostTurn | None:
         self._animation_state = "thinking"
         try:
-            turn = self._engine.next_turn()
+            turn = self._engine.next_show_turn()
         except Exception as exc:  # noqa: BLE001
             self._last_error = exc.__class__.__name__
             self._phase = "idle"

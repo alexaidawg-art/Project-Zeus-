@@ -23,6 +23,7 @@ from zeus.dashboard_service import (
     DashboardValidationError,
     create_demo_dashboard_service,
 )
+from zeus.live_program import LiveProgram
 from zeus.live_speech import LiveSpeechConfigError, live_speech_from_env
 from zeus.llm_interface import LLMConfig, LLMConfigurationError
 from zeus.openai_compatible_provider import (
@@ -626,12 +627,23 @@ def create_dashboard_service_from_env(
     """Select a configured live model; never silently fall back after explicit selection."""
     source = os.environ if environ is None else environ
     speech = live_speech_from_env(source)
+    program_setting = source.get("ZEUS_LIVE_PROGRAM", "0").strip()
+    if program_setting not in {"0", "1"}:
+        raise LLMConfigurationError("ZEUS_LIVE_PROGRAM must be 0 or 1")
+    try:
+        program = (
+            LiveProgram(source.get("ZEUS_SHOW_TIMEZONE", "UTC"))
+            if program_setting == "1"
+            else None
+        )
+    except ValueError as exc:
+        raise LLMConfigurationError(str(exc)) from exc
     selection = source.get("ZEUS_LLM_PROVIDER", "mock").strip().lower()
     model = source.get("ZEUS_LLM_MODEL")
     if selection == "mock":
         if model is not None:
             raise LLMConfigurationError("ZEUS_LLM_MODEL requires a real ZEUS_LLM_PROVIDER")
-        return create_demo_dashboard_service(live_speech=speech)
+        return create_demo_dashboard_service(live_speech=speech, live_program=program)
 
     presets = {
         "github-models": create_github_models_config,
@@ -657,7 +669,7 @@ def create_dashboard_service_from_env(
         max_response_chars=2_000,
     )
     return create_demo_dashboard_service(
-        live_provider=provider, live_config=config, live_speech=speech
+        live_provider=provider, live_config=config, live_speech=speech, live_program=program
     )
 
 
