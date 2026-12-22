@@ -395,6 +395,8 @@ def test_zeus_source_contains_no_network_or_provider_sdk_imports() -> None:
         "chat_bridge.py": frozenset({"urllib"}),
         "video_studio.py": frozenset({"subprocess"}),
         "live_runner.py": frozenset({"subprocess"}),
+        # Scheduling is an explicit loopback-only dashboard adapter.
+        "live_schedule.py": frozenset({"http.client"}),
     }
     offenders: list[str] = []
     for path in sorted(source_root.glob("*.py")):

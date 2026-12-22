@@ -121,6 +121,7 @@
       font-size: 0.85rem;
       letter-spacing: 0.04em;
     }
+    #community-points { font-size: 0.72rem; letter-spacing: 0; text-align: center; }
     .pill strong { color: var(--gold); }
     .overlay-copy {
       position: absolute;
@@ -221,6 +222,7 @@
     <div class="stage state-idle" id="stage">
       <div class="badge-row">
         <div class="pill"><span class="status-dot"></span><strong>ZEUS LIVE</strong></div>
+        <div class="pill" id="community-points" title="Fictional score, no cash value" hidden></div>
         <div class="pill" id="queue-pill">Queue 0</div>
       </div>
       <div class="controls">
@@ -251,7 +253,7 @@
         <div class="question" id="viewer-question">The host is idle and ready.</div>
       </div>
       <div class="ticker">
-        <div class="label">Host reply</div>
+        <div class="label" id="reply-label">Host reply</div>
         <div class="reply" id="reply-text">Welcome to the Zeus live overlay.</div>
       </div>
       </div>
@@ -263,6 +265,8 @@
       var stage = document.getElementById("stage");
       var crt = document.getElementById("crt");
       var queuePill = document.getElementById("queue-pill");
+      var replyLabel = document.getElementById("reply-label");
+      var communityPoints = document.getElementById("community-points");
       var viewerName = document.getElementById("viewer-name");
       var viewerQuestion = document.getElementById("viewer-question");
       var replyText = document.getElementById("reply-text");
@@ -431,6 +435,12 @@
         showState(state);
         renderSpeech(state, payload && payload.speech, turn);
         setText(queuePill, "Queue " + String(payload && payload.queue_length ? payload.queue_length : 0));
+        var points = payload && payload.community_points;
+        communityPoints.hidden = !Number.isFinite(points);
+        if (!communityPoints.hidden) {
+          setText(communityPoints, "Community points · " + points.toLocaleString());
+        }
+        setText(replyLabel, turn && turn.segment_type === "topic" ? "Host segment" : "Host reply");
         if (!turn) {
           setText(viewerName, "Waiting for chat");
           setText(viewerQuestion, "The host is idle and ready.");

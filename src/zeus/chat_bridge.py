@@ -7,6 +7,7 @@ import hmac
 import json
 import math
 import os
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -390,6 +391,8 @@ class ChatBridge:
         self._clock: Clock = time.time if clock is None else clock
         self._seen = _SeenCommentIds(config.dedupe_window)
         self.stats = BridgeStats(platform=config.platform)
+        self._gift_points = 0
+        self._dedupe_lock = threading.Lock()
 
     @property
     def config(self) -> ChatBridgeConfig:
@@ -403,7 +406,14 @@ class ChatBridge:
 
     def seen_count(self) -> int:
         """Return how many comment IDs are currently remembered."""
-        return len(self._seen)
+        with self._dedupe_lock:
+            return len(self._seen)
+
+    @property
+    def community_points(self) -> int:
+        """Fictional points from accepted TikTok gifts since process start."""
+        with self._dedupe_lock:
+            return self._gift_points
 
     def ingest_comments(
         self,
@@ -433,12 +443,13 @@ class ChatBridge:
                 self.stats.error_count += 1
                 self._record_error("comment must be a ViewerComment")
                 continue
-            if item.comment_id in self._seen:
+            with self._dedupe_lock:
+                already_seen = item.comment_id in self._seen
                 self._seen.add(item.comment_id)
-                duplicates += 1
-                self.stats.duplicate_count += 1
-                continue
-            self._seen.add(item.comment_id)
+                if already_seen:
+                    duplicates += 1
+                    self.stats.duplicate_count += 1
+                    continue
             try:
                 result = self._engine.ingest_comment(item)
             except (TypeError, ValueError) as exc:
@@ -450,6 +461,9 @@ class ChatBridge:
             if result.queued:
                 ingested += 1
                 self.stats.ingested_count += 1
+                if self._config.platform == "tiktok" and item.gift_coins:
+                    with self._dedupe_lock:
+                        self._gift_points += item.gift_coins
                 if self._config.auto_next_turn:
                     turn = self._engine.next_turn()
                     if turn is not None:

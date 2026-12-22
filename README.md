@@ -140,6 +140,35 @@ without printing model text or raw subprocess errors. Only the latest WAV is
 held in memory; it is replaced on the next reply or cleared on stop.
 Unset `ZEUS_LIVE_TTS` to disable voice.
 
+### Scheduled educational shows (opt-in)
+
+Set `ZEUS_LIVE_PROGRAM=1` to turn the reactive chat host into a teacher-style
+show. Zeus chooses a reviewed daily topic by the configured
+`ZEUS_SHOW_TIMEZONE` (default UTC), explains one bounded point, then checks the
+moderated queue. At most one ordinary viewer reply is taken between points;
+when the lesson is finished Zeus returns to chat-only mode instead of inventing
+new facts to fill dead air. A crisis response takes priority at the next
+speaking boundary. The original chat-only behavior remains the default.
+
+Topic cards cover Mars exploration, deep oceans, future energy,
+exoplanets and game design. Scientific source links live in
+`src/zeus/live_program.py`. The model can choose its wording but is prompted to
+stick to the reviewed fact, be respectful to guests, and use gentle
+self-directed or topic-directed humor rather than insulting anyone. The
+moderation filter and safe fallback are not a guarantee against every unsafe
+or inaccurate output, so review a rehearsal before actual public use.
+
+The overlay also shows **Community points**, a fictional counter (not money,
+prizes, or a promise of rewards). It increments once per accepted unique
+TikTok gift event by normalized coin count; manually injected dashboard
+comments do not change it. The score is local to the current process and
+resets when the host restarts. It is not a platform balance.
+
+To automate start and stop of the local show runner during chosen daily
+windows, see [private live scheduling](docs/LIVE-SCHEDULE.md). The timer is
+disabled until configured, never launches OBS or a public broadcast, and
+does not restart a manually stopped show in the same window.
+
 ### Private rehearsal, without a platform account
 
 Run the server without a TikTok username (unset `ZEUS_TIKTOK_USERNAME`).
