@@ -24,6 +24,15 @@ python -m zeus.live_schedule --timezone America/Chicago \
   --window 12:00-12:20 --window 19:00-19:30
 ```
 
+For an explicit Mars rehearsal any day, add `ZEUS_SHOW_TOPIC=mars` to the
+dashboard environment (omit it to keep the date rotation). Educational-mode
+chat recognizes a narrow set of direct personal bait and uses a reviewed,
+self-directed humorous redirect without querying the model. The reply filter
+also rejects known retaliatory phrases and unsupported readiness claims.
+Neither a prompt nor these patterns guarantee moderation or factual accuracy:
+review output, supervise the first broadcast continuously, and keep a stop
+control available. Never disclose keys or put the moderator dashboard online.
+
 Open `http://127.0.0.1:8765/live` privately. The scheduler must already be
 running when a window opens. It skips a window missed during downtime, avoids
 a double start during a fall-back hour, and does not reopen a show you stop

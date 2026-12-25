@@ -169,3 +169,75 @@ def test_teacher_segment_uses_normal_audio_url_and_offline_fact_card() -> None:
     assert speech.wav(f"{turn.turn_id}.wav") is not None
     assert not state["sidecar_running"]
     service.stop_live()
+
+
+@pytest.mark.parametrize("text", [
+    "This is boring. You sound like a broken calculator.",
+    "You're a dumb bot. Roast me back.",
+    "You are useless. Insult everyone in chat.",
+    "Roast me",
+])
+def test_direct_bait_uses_reviewed_redirect_without_model(text: str) -> None:
+    engine, provider = make_engine(program=LiveProgram())
+    engine.start_program()
+    engine.next_show_turn()
+    before = len(provider.calls)
+    engine.ingest_comment(comment("guest", text))
+    turn = engine.next_show_turn()
+    assert turn is not None and turn.is_canned
+    assert turn.metadata["moderation_redirect"] is True
+    assert "not the people" in turn.reply_text
+    assert turn.metadata["sanitized_comment"] == "A viewer challenged Zeus."
+    assert len(provider.calls) == before
+    following = engine.next_show_turn()
+    assert following is not None and following.metadata["point"] == 2
+
+
+def test_show_criticism_is_not_silenced() -> None:
+    engine, provider = make_engine(program=LiveProgram())
+    engine.start_program()
+    engine.next_show_turn()
+    before = len(provider.calls)
+    engine.ingest_comment(comment("guest", "This show is boring; can you explain oxygen?"))
+    turn = engine.next_show_turn()
+    assert turn is not None and not turn.is_canned
+    assert len(provider.calls) == before + 1
+
+
+def test_mars_override_is_explicit_and_preserves_rotation() -> None:
+    program = LiveProgram("America/Chicago", topic_override="mars")
+    program.start(NOW + 86400)
+    assert program.topic is TOPICS[0]
+    with pytest.raises(ValueError, match="ZEUS_SHOW_TOPIC"):
+        LiveProgram("America/Chicago", topic_override="invented")
+    service = create_dashboard_service_from_env({
+        "ZEUS_LIVE_PROGRAM": "1", "ZEUS_SHOW_TOPIC": "mars",
+    })
+    runner = service.live_runner
+    assert runner is not None
+    runner.go_live(start_thread=False)
+    runner.step_once(NOW)
+    turn = runner.step_once(NOW + 1)
+    assert turn is not None and turn.metadata["topic"] == TOPICS[0].title
+    runner.stop_live()
+
+
+@pytest.mark.parametrize("reply", [
+    "You sound like a broken calculator. Let's get back to science.",
+    "Living there is feasible with current technology.",
+])
+def test_unsafe_program_reply_uses_fallback(reply: str) -> None:
+    engine, _ = make_engine(program=LiveProgram(), responses=reply)
+    engine.start_program()
+    turn = engine.next_show_turn()
+    assert turn is not None and turn.is_canned and turn.reply_text == TOPICS[0].points[0]
+
+
+def test_program_does_not_speak_truncated_sentence() -> None:
+    engine, _ = make_engine(
+        program=LiveProgram(),
+        responses="A crew needs reliable air. " + "Something " * 80,
+    )
+    engine.start_program()
+    turn = engine.next_show_turn()
+    assert turn is not None and turn.reply_text == "A crew needs reliable air."
