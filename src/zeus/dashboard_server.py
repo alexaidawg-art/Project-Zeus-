@@ -632,7 +632,10 @@ def create_dashboard_service_from_env(
         raise LLMConfigurationError("ZEUS_LIVE_PROGRAM must be 0 or 1")
     try:
         program = (
-            LiveProgram(source.get("ZEUS_SHOW_TIMEZONE", "UTC"))
+            LiveProgram(
+                source.get("ZEUS_SHOW_TIMEZONE", "UTC"),
+                topic_override=source.get("ZEUS_SHOW_TOPIC") or None,
+            )
             if program_setting == "1"
             else None
         )

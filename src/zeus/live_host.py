@@ -27,9 +27,11 @@ HOST_CONDUCT = (
     "Be a passionate, welcoming teacher: curious, specific, and respectful. "
     "Never mock, demean, threaten, or insult a guest, even if they are rude. "
     "For mild rudeness, use gentle humor about yourself or the topic, then redirect. "
+    "Do not turn the viewer's insult or comparison back on them. "
     "Do not repeat slurs, threats, or graphic comments; calmly disengage instead. "
     "Make no promises about gifts, prizes, or financial rewards. "
-    "Distinguish facts from speculation; admit uncertainty rather than invent facts."
+    "Distinguish facts from speculation; admit uncertainty rather than invent facts. "
+    "Do not claim that an unproven future technology is feasible today."
 )
 
 DEFAULT_STALE_TTL_SECONDS = 180.0
@@ -48,6 +50,21 @@ DEFAULT_FALLBACK_LINES = (
     "Thanks for hanging out. I lost the thread for a second, but I am still here.",
     "Give me a beat. I am glad you are in the chat.",
     "I heard you. Let me keep the show moving.",
+)
+# A narrow, deliberately conservative interception for direct bait. Criticism
+# of the show or its science is not blocked.
+DIRECT_BAIT = re.compile(
+    r"\b(?:you (?:are|re|sound like)|youre|zeus (?:is|sounds like)) "
+    r"(?:an? |the )?(?:broken calculator|dumb|stupid|idiot|moron|useless|loser|pathetic|worthless)\b"
+    r"|\b(?:roast me|roast everyone|insult me|insult everyone|insult the chat)\b"
+)
+UNSUPPORTED_READINESS_CLAIM = re.compile(
+    r"\b(?:feasible|possible|achievable) with (?:our |the )?current technology\b"
+    r"|\b(?:already|fully) (?:solved|proven|demonstrated) (?:human |crew )?settlement\b"
+)
+BAIT_RESPONSE = (
+    "My calculator jokes are still in beta. Let's keep the debate on the "
+    "science, not the people. What part would you challenge?"
 )
 DEFAULT_BLOCKED_TERMS = (
     "kill yourself",
@@ -404,8 +421,8 @@ class CommentModerator:
         """Reject known blocked phrases without mutating viewer moderation history."""
         normalized = normalize_moderation_text(reply)
         direct_insult = re.search(
-            r"\b(?:you are|you re|youre|you) (?:an? )?"
-            r"(?:idiot|moron|loser|imbecile|stupid|worthless|pathetic|dumb)\b",
+            r"\b(?:you are|you re|youre|you|you sound like) (?:an? )?"
+            r"(?:idiot|moron|loser|imbecile|stupid|worthless|pathetic|dumb|broken calculator|useless)\b",
             normalized,
         )
         return not self._contains_blocked_term(normalized) and direct_insult is None
@@ -729,7 +746,7 @@ class LiveShowEngine:
             if self._llm_client.config.model_name == "mock-offline":
                 text = fact
                 fallback = True
-            if not text or not self._moderator.allows_generated_reply(text):
+            if not text or not self._allows_show_reply(text):
                 raise LLMError("unsafe or empty topic reply")
         except LLMError:
             text = fact
@@ -834,6 +851,27 @@ class LiveShowEngine:
         self._turn_index += 1
         turn_id = f"turn-{self._turn_index:04d}"
         now = self._read_clock()
+        if self._program_active and DIRECT_BAIT.search(
+            normalize_moderation_text(queued.sanitized_text)
+        ):
+            # Never hand recognized personal bait to the model. This is a
+            # bounded, reviewed redirect, not a guarantee for arbitrary chat.
+            turn = HostTurn(
+                turn_id=turn_id,
+                comment=comment,
+                reply_text=BAIT_RESPONSE,
+                target_words=words,
+                animation_state="talking",
+                is_canned=True,
+                timestamp=now,
+                metadata={
+                    "moderation_redirect": True,
+                    "sanitized_comment": "A viewer challenged Zeus.",
+                    "gift_coins": comment.gift_coins,
+                },
+            )
+            self._finish_turn(turn, fallback=True)
+            return turn
         try:
             response = self._llm_client.complete(prompt, turn_id)
             reply = self._sanitize_reply(response.text, words)
@@ -845,7 +883,7 @@ class LiveShowEngine:
                 == normalize_moderation_text(queued.sanitized_text)
             ):
                 raise LLMError("model repeated the viewer prompt")
-            if not self._moderator.allows_generated_reply(reply):
+            if not self._allows_show_reply(reply):
                 raise LLMError("blocked generated reply")
             turn = HostTurn(
                 turn_id=turn_id,
@@ -923,6 +961,8 @@ class LiveShowEngine:
                 last_point = max(0, self._program.point_index - 1)
                 context = (
                     f"Current show: {topic.title}. Recent point: {topic.points[last_point]}\n"
+                    "Use only the recent reviewed point. If it does not answer the question, "
+                    "acknowledge uncertainty and promise no results or deadlines. "
                     "Answer briefly; resume the topic after this chat turn.\n"
                 )
         prompt = (
@@ -943,9 +983,24 @@ class LiveShowEngine:
             return prompt
         return prompt[:max_chars]
 
+    def _allows_show_reply(self, reply: str) -> bool:
+        if not self._moderator.allows_generated_reply(reply):
+            return False
+        # Reject a known failure mode, not a general scientific fact checker.
+        return not (
+            self._program_active
+            and UNSUPPORTED_READINESS_CLAIM.search(normalize_moderation_text(reply))
+        )
+
     def _sanitize_reply(self, text: str, target_words: int) -> str:
         cleaned = strip_urls_and_emails(text)
-        return clip_words(cleaned, target_words)
+        clipped = clip_words(cleaned, target_words)
+        if self._program_active and len(cleaned.split()) > target_words:
+            sentences = tuple(re.finditer(r"[.!?](?:\s|$)", clipped))
+            if sentences:
+                return clipped[: sentences[-1].end()].strip()
+            return ""
+        return clipped
 
     def _next_fallback_line(self, target_words: int) -> str:
         lines = self._persona.fallback_lines

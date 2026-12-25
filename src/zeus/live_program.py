@@ -135,17 +135,20 @@ class LiveProgram:
     point_index: int = 0
     session_number: int = 0
     comment_due: bool = False
+    topic_override: str | None = None
 
     def __post_init__(self) -> None:
         try:
             ZoneInfo(self.timezone_name)
         except (ZoneInfoNotFoundError, ValueError) as exc:
             raise ValueError("ZEUS_SHOW_TIMEZONE must be an IANA timezone") from exc
+        if self.topic_override not in (None, "mars"):
+            raise ValueError("ZEUS_SHOW_TOPIC must be mars or omitted")
 
     def start(self, timestamp: float) -> None:
         day = datetime.fromtimestamp(timestamp, ZoneInfo(self.timezone_name)).date()
         index = (day - date(2026, 12, 21)).days % len(TOPICS)
-        self.topic = TOPICS[index]
+        self.topic = TOPICS[0 if self.topic_override == "mars" else index]
         self.point_index = 0
         self.session_number += 1
         self.comment_due = False
